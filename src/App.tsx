@@ -1,0 +1,377 @@
+import React, { useState, useEffect } from 'react';
+import {
+  PhoneCall,
+  Radio,
+  BookOpen,
+  Download,
+  Globe,
+  Layers,
+  Cpu,
+  Trophy,
+  Sliders,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  ExternalLink,
+  Flame,
+  Volume2,
+  Mic,
+  MapPin,
+  MessageSquare
+} from 'lucide-react';
+import { LiveCallSimulator, CallRecordItem } from './components/LiveCallSimulator';
+import { AudioMatrixPlayer } from './components/AudioMatrixPlayer';
+import { CodeStudioExplorer } from './components/CodeStudioExplorer';
+import { MilestonesLab } from './components/MilestonesLab';
+import { UserGuideModal } from './components/UserGuideModal';
+import { InstallationModal } from './components/InstallationModal';
+import { UserAuthBar } from './components/UserAuthBar';
+import { AudioTranscribeStudio } from './components/AudioTranscribeStudio';
+import { MapsGroundingExplorer } from './components/MapsGroundingExplorer';
+import { GeminiChatbot } from './components/GeminiChatbot';
+import { USER_GUIDE_TRANSLATIONS } from './data/translations';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { collection, doc, setDoc, getDocs, onSnapshot } from 'firebase/firestore';
+import type { User } from 'firebase/auth';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<
+    'simulator' | 'player' | 'transcribe' | 'maps' | 'chat' | 'architecture' | 'milestones'
+  >('simulator');
+  const [isUserGuideOpen, setIsUserGuideOpen] = useState<boolean>(false);
+  const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
+  const [selectedLanguage, setSelectedLanguage] = useState<string>('en');
+  const [user, setUser] = useState<User | null>(null);
+
+  // Initial seed recordings library
+  const [recordings, setRecordings] = useState<CallRecordItem[]>([
+    {
+      id: 'CALL-2026-X99',
+      callerName: 'Elena Rostova (WhatsApp)',
+      callerNumber: '+44 7700 900341',
+      appType: 'whatsapp',
+      durationSeconds: 32,
+      timestamp: 'Today, 09:24 AM',
+      complianceMode: '1400hz',
+      beepsInjected: 3,
+      sha256Checksum: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+      transcript: [
+        { speaker: 'Local Speaker', text: 'Hi Elena! Just verifying our VoIP accessibility recording.', time: '00:02' },
+        { speaker: 'Remote Caller', text: 'Hey! The 1400Hz intermittent compliance beep was audible and clear.', time: '00:06' },
+        { speaker: 'Local Speaker', text: 'Great, the AAudio capture buffer is streaming without frame drops.', time: '00:15' },
+        { speaker: 'Remote Caller', text: 'Ready to submit Milestone 1 and 2 to the university portal.', time: '00:26' }
+      ]
+    },
+    {
+      id: 'CALL-2026-Y42',
+      callerName: 'Dr. Marcus Vance',
+      callerNumber: '+1 (415) 890-2194',
+      appType: 'cellular',
+      durationSeconds: 24,
+      timestamp: 'Yesterday, 04:15 PM',
+      complianceMode: 'verbal',
+      beepsInjected: 0,
+      sha256Checksum: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      transcript: [
+        { speaker: 'Local Speaker', text: 'Notice: This cellular call is being recorded for legal compliance.', time: '00:01' },
+        { speaker: 'Remote Caller', text: 'Consent noted. Looking forward to reviewing the Rust-Java FFI bridge.', time: '00:05' },
+        { speaker: 'Local Speaker', text: 'Sending the S3 chunk streaming specs via Go backend now.', time: '00:14' }
+      ]
+    }
+  ]);
+
+  // Sync recordings with Firestore when user logs in
+  useEffect(() => {
+    if (!user) return;
+    const recordsPath = `users/${user.uid}/records`;
+
+    const unsubscribe = onSnapshot(
+      collection(db, 'users', user.uid, 'records'),
+      (snapshot) => {
+        const firestoreRecords: CallRecordItem[] = [];
+        snapshot.forEach((docSnap) => {
+          firestoreRecords.push(docSnap.data() as CallRecordItem);
+        });
+        if (firestoreRecords.length > 0) {
+          setRecordings((prev) => {
+            const combined = [...firestoreRecords];
+            prev.forEach((p) => {
+              if (!combined.some((c) => c.id === p.id)) {
+                combined.push(p);
+              }
+            });
+            return combined;
+          });
+        }
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, recordsPath);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [user]);
+
+  const handleCallSaved = async (newRecord: CallRecordItem) => {
+    setRecordings((prev) => [newRecord, ...prev]);
+
+    // Persist to Cloud Firestore if user is authenticated
+    if (user) {
+      const recordPath = `users/${user.uid}/records/${newRecord.id}`;
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'records', newRecord.id), {
+          ...newRecord,
+          userId: user.uid,
+          createdAt: new Date().toISOString()
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, recordPath);
+      }
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col selection:bg-purple-600 selection:text-white">
+      {/* Top Glass Navbar */}
+      <header className="sticky top-0 z-40 bg-slate-900/80 backdrop-blur-md border-b border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+          {/* Logo & Branding */}
+          <div className="flex items-center gap-3">
+            <div className="relative">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-pink-500 via-purple-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-purple-500/25">
+                <Radio className="w-5 h-5 text-white animate-pulse" />
+              </div>
+              <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 bg-emerald-500 rounded-full border-2 border-slate-900" />
+            </div>
+
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base sm:text-lg font-black tracking-tight text-white">
+                  KBT_CallRecorder
+                </h1>
+                <span className="px-2 py-0.5 rounded-full bg-pink-500/10 text-pink-400 border border-pink-500/30 text-[10px] font-extrabold uppercase tracking-wider">
+                  Cube ACR Capstone
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 hidden sm:block">
+                Multi-Platform Cellular & VoIP Recording Architecture • 22 Polyglot Stacks • Firebase & Gemini
+              </p>
+            </div>
+          </div>
+
+          {/* User Auth, Language & Action Buttons */}
+          <div className="flex items-center gap-2.5">
+            {/* Firebase Auth Google Sign In Bar */}
+            <UserAuthBar onUserChanged={(u) => setUser(u)} />
+
+            {/* 22-Language Selector Dropdown */}
+            <div className="relative hidden xl:flex items-center">
+              <Globe className="w-3.5 h-3.5 text-purple-400 absolute left-2.5 pointer-events-none" />
+              <select
+                value={selectedLanguage}
+                onChange={(e) => setSelectedLanguage(e.target.value)}
+                className="pl-8 pr-7 py-1.5 bg-slate-800/90 hover:bg-slate-800 text-slate-200 text-xs font-semibold rounded-xl border border-purple-500/30 focus:outline-none focus:ring-1 focus:ring-purple-500 transition-all cursor-pointer"
+                title="Select international language"
+              >
+                {Object.values(USER_GUIDE_TRANSLATIONS).map((tr) => (
+                  <option key={tr.code} value={tr.code}>
+                    {tr.nativeName} ({tr.code.toUpperCase()})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* User Guide Button */}
+            <button
+              onClick={() => setIsUserGuideOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold shadow-md shadow-purple-600/30 active:scale-95 transition-all"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">User Guide</span>
+              <span className="px-1.5 py-0.2 bg-white/20 rounded-md text-[9px] font-mono">22</span>
+            </button>
+
+            {/* Install Native App Button */}
+            <button
+              onClick={() => setIsInstallModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 hover:text-emerald-300 text-xs font-bold border border-emerald-500/30 active:scale-95 transition-all"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Install App</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Tab Navigation Subbar */}
+      <div className="bg-slate-900 border-b border-slate-800 px-4 sm:px-6">
+        <div className="max-w-7xl mx-auto flex items-center gap-1.5 sm:gap-2 overflow-x-auto py-2.5">
+          {[
+            { id: 'simulator', label: 'Cube ACR Mobile Simulator', icon: Smartphone, badge: 'Live Demo' },
+            { id: 'player', label: 'Web Audio Matrix & Review', icon: Sliders, badge: `${recordings.length} Calls` },
+            { id: 'transcribe', label: 'Audio Transcribe', icon: Mic, badge: 'gemini-3.5' },
+            { id: 'maps', label: 'Maps Grounding', icon: MapPin, badge: 'googleMaps' },
+            { id: 'chat', label: 'Gemini Chatbot', icon: MessageSquare, badge: 'Multi-Turn' },
+            { id: 'architecture', label: '22-Language Matrix', icon: Cpu, badge: '4 Layers' },
+            { id: 'milestones', label: 'Milestones Lab', icon: Trophy, badge: 'M1-M3' },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isSel = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as any)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-all border ${
+                  isSel
+                    ? 'bg-purple-600 text-white border-purple-500 shadow-md shadow-purple-600/30'
+                    : 'bg-slate-950/40 text-slate-400 border-slate-800/80 hover:bg-slate-800 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
+                <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
+                  isSel ? 'bg-black/30 text-white' : 'bg-slate-800 text-purple-300'
+                }`}>
+                  {tab.badge}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Dynamic Content Views */}
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-8">
+        {/* VIEW 1: Cube ACR Live Mobile Simulator */}
+        {activeTab === 'simulator' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 p-5 rounded-2xl bg-gradient-to-r from-pink-950/30 via-purple-950/20 to-slate-900 border border-pink-500/20">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-pink-500 animate-ping" />
+                  <h2 className="text-lg font-bold text-white">
+                    Cube ACR & Talker ACR Mobile Ingestion Simulator
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-300 mt-1 max-w-2xl">
+                  Test live cellular call interception alongside VoIP apps (WhatsApp, Telegram, Skype, WeChat).
+                  Includes the floating draggable overlay widget, real-time 1400Hz intermittent compliance tone injection, and dual-channel oscilloscope.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setIsUserGuideOpen(true)}
+                  className="px-3 py-1.5 rounded-xl bg-purple-500/20 text-purple-300 hover:bg-purple-500/30 border border-purple-500/40 text-xs font-semibold transition-colors flex items-center gap-1.5"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>How Ingestion Works</span>
+                </button>
+              </div>
+            </div>
+
+            <LiveCallSimulator onCallSaved={handleCallSaved} />
+          </div>
+        )}
+
+        {/* VIEW 2: Web Audio Matrix & Playback Deck */}
+        {activeTab === 'player' && (
+          <div className="space-y-6">
+            <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                  <Sliders className="w-5 h-5 text-purple-400" />
+                  <span>Post-Call Web Audio Channel Isolation Matrix</span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Dynamically split and isolate the Left (Local Caller) or Right (Remote Participant) stereo audio channel in real-time.
+                </p>
+              </div>
+              <div className="text-xs text-emerald-400 font-mono bg-emerald-500/10 px-3 py-1.5 rounded-xl border border-emerald-500/30">
+                Web Audio API v2 • PCM_I16 48,000Hz
+              </div>
+            </div>
+
+            <AudioMatrixPlayer records={recordings} />
+          </div>
+        )}
+
+        {/* VIEW 3: Audio Transcribe Studio (gemini-3.5-transcribe) */}
+        {activeTab === 'transcribe' && (
+          <div className="space-y-6">
+            <AudioTranscribeStudio />
+          </div>
+        )}
+
+        {/* VIEW 4: Google Maps Grounding Explorer (googleMaps) */}
+        {activeTab === 'maps' && (
+          <div className="space-y-6">
+            <MapsGroundingExplorer />
+          </div>
+        )}
+
+        {/* VIEW 5: Gemini Multi-Turn Chatbot */}
+        {activeTab === 'chat' && (
+          <div className="space-y-6">
+            <GeminiChatbot />
+          </div>
+        )}
+
+        {/* VIEW 6: 22-Language Polyglot Matrix Explorer */}
+        {activeTab === 'architecture' && (
+          <div className="space-y-6">
+            <CodeStudioExplorer />
+          </div>
+        )}
+
+        {/* VIEW 7: Capstone Milestones Lab */}
+        {activeTab === 'milestones' && (
+          <div className="space-y-6">
+            <MilestonesLab />
+          </div>
+        )}
+      </main>
+
+      {/* Global Footer */}
+      <footer className="mt-auto border-t border-slate-800/80 bg-slate-900/60 py-6 px-4 text-center text-xs text-slate-400">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <div className="w-2 h-2 rounded-full bg-emerald-400" />
+            <span className="font-semibold text-slate-300">KBT_CallRecorder</span>
+            <span>• Research Capstone Architecture (Cube ACR Inspired)</span>
+          </div>
+          <div className="flex items-center gap-4 text-[11px] text-slate-400">
+            <span>Firebase Auth & Firestore</span>
+            <span>Gemini Transcribe & Maps Grounding</span>
+            <button
+              onClick={() => setIsUserGuideOpen(true)}
+              className="text-purple-400 hover:text-purple-300 transition-colors font-medium underline"
+            >
+              Multilingual User Guide (TTS)
+            </button>
+            <button
+              onClick={() => setIsInstallModalOpen(true)}
+              className="text-emerald-400 hover:text-emerald-300 transition-colors font-medium underline"
+            >
+              Native Device Installers
+            </button>
+          </div>
+        </div>
+      </footer>
+
+      {/* Multilingual User Guide Modal with Native TTS */}
+      <UserGuideModal
+        isOpen={isUserGuideOpen}
+        onClose={() => setIsUserGuideOpen(false)}
+        initialLang={selectedLanguage}
+      />
+
+      {/* Native Installation & Deployment Modal */}
+      <InstallationModal
+        isOpen={isInstallModalOpen}
+        onClose={() => setIsInstallModalOpen(false)}
+      />
+    </div>
+  );
+}
+

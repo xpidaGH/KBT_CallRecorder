@@ -1,0 +1,7 @@
+{
+  "name": "KBT CallRecorder - Multi-Platform Studio & Capstone Suite",
+  "description": "Production-grade multi-platform call recording system & capstone studio (Cube ACR inspired) supporting Cellular & VoIP with 22-language architecture, real-time audio matrix, dual-party compliance, multilingual TTS user guide, and installation packages.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
