@@ -17,7 +17,8 @@ import {
   Volume2,
   Mic,
   MapPin,
-  MessageSquare
+  MessageSquare,
+  Compass
 } from 'lucide-react';
 import { LiveCallSimulator, CallRecordItem } from './components/LiveCallSimulator';
 import { AudioMatrixPlayer } from './components/AudioMatrixPlayer';
@@ -29,6 +30,8 @@ import { UserAuthBar } from './components/UserAuthBar';
 import { AudioTranscribeStudio } from './components/AudioTranscribeStudio';
 import { MapsGroundingExplorer } from './components/MapsGroundingExplorer';
 import { GeminiChatbot } from './components/GeminiChatbot';
+import { AudioEditorDsp } from './components/AudioEditorDsp';
+import { RecForgeRecorder } from './components/RecForgeRecorder';
 import { USER_GUIDE_TRANSLATIONS } from './data/translations';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { collection, doc, setDoc, getDocs, onSnapshot } from 'firebase/firestore';
@@ -36,7 +39,7 @@ import type { User } from 'firebase/auth';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<
-    'simulator' | 'player' | 'transcribe' | 'maps' | 'chat' | 'architecture' | 'milestones'
+    'simulator' | 'player' | 'dsp' | 'recforge' | 'transcribe' | 'maps' | 'chat' | 'architecture' | 'milestones'
   >('simulator');
   const [isUserGuideOpen, setIsUserGuideOpen] = useState<boolean>(false);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
@@ -60,7 +63,15 @@ export default function App() {
         { speaker: 'Remote Caller', text: 'Hey! The 1400Hz intermittent compliance beep was audible and clear.', time: '00:06' },
         { speaker: 'Local Speaker', text: 'Great, the AAudio capture buffer is streaming without frame drops.', time: '00:15' },
         { speaker: 'Remote Caller', text: 'Ready to submit Milestone 1 and 2 to the university portal.', time: '00:26' }
-      ]
+      ],
+      audioFormat: 'opus',
+      encryptionStatus: 'aes256',
+      geolocation: {
+        latitude: 51.5074,
+        longitude: -0.1278,
+        region: 'London, UK (Cellular Gateway Node)',
+        accuracy: 3.8
+      }
     },
     {
       id: 'CALL-2026-Y42',
@@ -76,7 +87,15 @@ export default function App() {
         { speaker: 'Local Speaker', text: 'Notice: This cellular call is being recorded for legal compliance.', time: '00:01' },
         { speaker: 'Remote Caller', text: 'Consent noted. Looking forward to reviewing the Rust-Java FFI bridge.', time: '00:05' },
         { speaker: 'Local Speaker', text: 'Sending the S3 chunk streaming specs via Go backend now.', time: '00:14' }
-      ]
+      ],
+      audioFormat: 'wav',
+      encryptionStatus: 'zkp_vault',
+      geolocation: {
+        latitude: 37.7749,
+        longitude: -122.4194,
+        region: 'San Francisco, CA (GPS High-Accuracy)',
+        accuracy: 2.1
+      }
     }
   ]);
 
@@ -208,7 +227,9 @@ export default function App() {
         <div className="max-w-7xl mx-auto flex items-center gap-1.5 sm:gap-2 overflow-x-auto py-2.5">
           {[
             { id: 'simulator', label: 'Cube ACR Mobile Simulator', icon: Smartphone, badge: 'Live Demo' },
-            { id: 'player', label: 'Web Audio Matrix & Review', icon: Sliders, badge: `${recordings.length} Calls` },
+            { id: 'player', label: 'Web Audio Matrix & Vault', icon: Sliders, badge: `${recordings.length} Calls` },
+            { id: 'dsp', label: 'Audio Editor DSP', icon: Sparkles, badge: 'Spectral Sub' },
+            { id: 'recforge', label: 'RecForge II Field Deck', icon: Compass, badge: 'GPS Geo' },
             { id: 'transcribe', label: 'Audio Transcribe', icon: Mic, badge: 'gemini-3.5' },
             { id: 'maps', label: 'Maps Grounding', icon: MapPin, badge: 'googleMaps' },
             { id: 'chat', label: 'Gemini Chatbot', icon: MessageSquare, badge: 'Multi-Turn' },
@@ -296,7 +317,21 @@ export default function App() {
           </div>
         )}
 
-        {/* VIEW 3: Audio Transcribe Studio (gemini-3.5-transcribe) */}
+        {/* VIEW 3: Audio Editor DSP (Background Noise Removal via Spectral Subtraction) */}
+        {activeTab === 'dsp' && (
+          <div className="space-y-6">
+            <AudioEditorDsp />
+          </div>
+        )}
+
+        {/* VIEW 4: RecForge II Field Deck (Geolocation & Pro Dictation) */}
+        {activeTab === 'recforge' && (
+          <div className="space-y-6">
+            <RecForgeRecorder onRecordingSaved={handleCallSaved} />
+          </div>
+        )}
+
+        {/* VIEW 5: Audio Transcribe Studio (gemini-3.5-transcribe) */}
         {activeTab === 'transcribe' && (
           <div className="space-y-6">
             <AudioTranscribeStudio />

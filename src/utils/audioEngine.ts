@@ -32,6 +32,7 @@ class KbtAudioEngine {
 
   // Beep interval timer
   private beepIntervalId: number | null = null;
+  private ringIntervalId: number | null = null;
 
   public init() {
     if (!this.ctx) {
@@ -282,7 +283,81 @@ class KbtAudioEngine {
     return { local: localData, remote: remoteData };
   }
 
+  /**
+   * Generates realistic incoming call ringtone cadence (Cellular PSTN or VoIP digital marimba)
+   */
+  public startRinging(appType: 'cellular' | 'whatsapp' | 'telegram' | 'skype' | 'wechat' = 'cellular') {
+    this.stopRinging();
+    this.init();
+
+    const playRingBurst = () => {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      const ringGain = this.ctx.createGain();
+      ringGain.gain.setValueAtTime(0, now);
+      ringGain.connect(this.ctx.destination);
+
+      if (appType === 'cellular') {
+        // Dual-tone PSTN standard ring (440Hz + 480Hz)
+        const osc1 = this.ctx.createOscillator();
+        const osc2 = this.ctx.createOscillator();
+        osc1.type = 'sine';
+        osc2.type = 'sine';
+        osc1.frequency.setValueAtTime(440, now);
+        osc2.frequency.setValueAtTime(480, now);
+
+        osc1.connect(ringGain);
+        osc2.connect(ringGain);
+
+        // 1.4s ring duration, smooth envelope
+        ringGain.gain.setValueAtTime(0, now);
+        ringGain.gain.linearRampToValueAtTime(0.18, now + 0.05);
+        ringGain.gain.setValueAtTime(0.18, now + 1.35);
+        ringGain.gain.linearRampToValueAtTime(0, now + 1.4);
+
+        osc1.start(now);
+        osc2.start(now);
+        osc1.stop(now + 1.45);
+        osc2.stop(now + 1.45);
+      } else {
+        // VoIP digital chime sequence (e.g. WhatsApp / Skype marimba style)
+        const notes = [659.25, 880, 987.77, 1318.5]; // E5, A5, B5, E6
+        notes.forEach((freq, idx) => {
+          if (!this.ctx) return;
+          const noteOsc = this.ctx.createOscillator();
+          const noteGain = this.ctx.createGain();
+          noteOsc.type = 'triangle';
+          noteOsc.frequency.setValueAtTime(freq, now + idx * 0.12);
+
+          noteGain.gain.setValueAtTime(0, now + idx * 0.12);
+          noteGain.gain.linearRampToValueAtTime(0.14, now + idx * 0.12 + 0.02);
+          noteGain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.35);
+
+          noteOsc.connect(noteGain);
+          noteGain.connect(ringGain);
+
+          noteOsc.start(now + idx * 0.12);
+          noteOsc.stop(now + idx * 0.12 + 0.4);
+        });
+        ringGain.gain.setValueAtTime(1, now);
+      }
+    };
+
+    // Play initial burst immediately
+    playRingBurst();
+    // Repeat ring burst every 2.8 seconds
+    this.ringIntervalId = window.setInterval(playRingBurst, 2800);
+  }
+
+  public stopRinging() {
+    if (this.ringIntervalId !== null) {
+      clearInterval(this.ringIntervalId);
+      this.ringIntervalId = null;
+    }
+  }
+
   public stopCallSimulation() {
+    this.stopRinging();
     this.isRunning = false;
 
     if (this.beepIntervalId !== null) {

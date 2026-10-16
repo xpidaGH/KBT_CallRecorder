@@ -43,6 +43,14 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
 
+      // User scheduled calls subcollection
+      match /scheduled_calls/{callId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && incoming().userId == userId && isValidId(callId);
+        allow update: if isOwner(userId) && incoming().userId == existing().userId;
+        allow delete: if isOwner(userId);
+      }
+
       // User chat messages history
       match /chats/{chatId} {
         allow get, list: if isOwner(userId);
