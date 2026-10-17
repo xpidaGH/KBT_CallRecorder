@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { CallRecordItem } from './LiveCallSimulator';
 import { triggerFileDownload, generateSynthesizedPcm, encodePcmToWav } from '../utils/audioExport';
+import { RecordingPresetsManager } from './RecordingPresetsManager';
+import { RecordingPreset, DEFAULT_RECORDING_PRESETS } from '../data/recordingPresets';
 
 interface RecForgeRecorderProps {
   onRecordingSaved: (record: CallRecordItem) => void;
@@ -37,13 +39,14 @@ export interface GeoLocationData {
 }
 
 export const RecForgeRecorder: React.FC<RecForgeRecorderProps> = ({ onRecordingSaved }) => {
+  const [activePreset, setActivePreset] = useState<RecordingPreset>(DEFAULT_RECORDING_PRESETS[0]);
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [recordSeconds, setRecordSeconds] = useState<number>(0);
-  const [gainDb, setGainDb] = useState<number>(3.5);
-  const [agcEnabled, setAgcEnabled] = useState<boolean>(true);
-  const [sampleRate, setSampleRate] = useState<number>(48000);
-  const [audioFormat, setAudioFormat] = useState<'wav' | 'mp3' | 'opus'>('wav');
+  const [gainDb, setGainDb] = useState<number>(DEFAULT_RECORDING_PRESETS[0].gainDb);
+  const [agcEnabled, setAgcEnabled] = useState<boolean>(DEFAULT_RECORDING_PRESETS[0].agcEnabled);
+  const [sampleRate, setSampleRate] = useState<number>(DEFAULT_RECORDING_PRESETS[0].sampleRate);
+  const [audioFormat, setAudioFormat] = useState<'wav' | 'mp3' | 'opus'>(DEFAULT_RECORDING_PRESETS[0].audioFormat);
   const [encryptionStatus, setEncryptionStatus] = useState<'aes256' | 'unencrypted' | 'zkp_vault'>('aes256');
 
   // Geolocation State
@@ -179,6 +182,14 @@ export const RecForgeRecorder: React.FC<RecForgeRecorderProps> = ({ onRecordingS
     };
   }, [isRecording, isPaused, gainDb, agcEnabled, recordSeconds]);
 
+  const handleSelectPreset = (preset: RecordingPreset) => {
+    setActivePreset(preset);
+    setSampleRate(preset.sampleRate);
+    setAudioFormat(preset.audioFormat);
+    setGainDb(preset.gainDb);
+    setAgcEnabled(preset.agcEnabled);
+  };
+
   const handleStartRecord = () => {
     setIsRecording(true);
     setIsPaused(false);
@@ -195,20 +206,20 @@ export const RecForgeRecorder: React.FC<RecForgeRecorderProps> = ({ onRecordingS
 
     const recItem: CallRecordItem = {
       id: `RF2-${Date.now().toString(36).toUpperCase()}`,
-      callerName: `Field Dictaphone Rec #${recordSeconds}s`,
+      callerName: `${activePreset.name} Rec #${recordSeconds}s`,
       callerNumber: geoData ? `GPS: ${geoData.latitude.toFixed(3)}, ${geoData.longitude.toFixed(3)}` : 'Local Capture',
       appType: 'cellular',
       durationSeconds: Math.max(2, recordSeconds),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      complianceMode: '1400hz',
-      beepsInjected: Math.floor(recordSeconds / 15),
+      complianceMode: activePreset.category === 'courtroom' ? '1400hz' : 'none',
+      beepsInjected: activePreset.category === 'courtroom' ? Math.floor(recordSeconds / 15) : 0,
       sha256Checksum: Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join(''),
       audioFormat,
       encryptionStatus,
       geolocation: geoTagEnabled && geoData ? geoData : undefined,
       transcript: [
-        { speaker: 'Field Agent', text: `RecForge II Capture initiated at ${geoData?.regionName || 'Field'}`, time: '00:01' },
-        { speaker: 'Audio Engine', text: `Sample rate: ${sampleRate}Hz, Format: ${audioFormat.toUpperCase()}, AES-256 Vault Signed.`, time: '00:03' }
+        { speaker: 'Field Agent', text: `Capture profile: ${activePreset.name} initiated at ${geoData?.regionName || 'Field'}`, time: '00:01' },
+        { speaker: 'Audio Engine', text: `Sample rate: ${sampleRate}Hz • Quantization: ${activePreset.bitDepth}-bit • VAD: ${activePreset.vad.enabled ? `${activePreset.vad.mode.toUpperCase()} (${activePreset.vad.thresholdDb}dB)` : 'Bypassed'} • Container: ${audioFormat.toUpperCase()}`, time: '00:03' }
       ]
     };
 
@@ -274,6 +285,21 @@ export const RecForgeRecorder: React.FC<RecForgeRecorderProps> = ({ onRecordingS
         </div>
       </div>
 
+      {/* 🎛️ RECORDING PRESETS & DSP SWITCHER */}
+      <RecordingPresetsManager
+        activePresetId={activePreset.id}
+        onSelectPreset={handleSelectPreset}
+        currentSettings={{
+          sampleRate,
+          bitDepth: activePreset.bitDepth,
+          audioFormat,
+          gainDb,
+          agcEnabled,
+          vadThresholdDb: activePreset.vad.thresholdDb,
+          vadEnabled: activePreset.vad.enabled,
+        }}
+      />
+
       {/* Main RecForge II Deck */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Controls & Hardware Meters (7 cols) */}
@@ -281,8 +307,9 @@ export const RecForgeRecorder: React.FC<RecForgeRecorderProps> = ({ onRecordingS
           {/* Main Counter & Status */}
           <div className="flex items-center justify-between bg-black/40 p-4 rounded-xl border border-slate-800">
             <div>
-              <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">
-                RecForge II Master Timeline
+              <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider flex items-center gap-2">
+                <span>RecForge II Master Timeline</span>
+                <span className="text-purple-400 font-mono">[{activePreset.name}]</span>
               </div>
               <div className="text-3xl font-mono font-bold text-white tracking-widest mt-0.5">
                 {formatTimer(recordSeconds)}
@@ -298,10 +325,32 @@ export const RecForgeRecorder: React.FC<RecForgeRecorderProps> = ({ onRecordingS
                 </div>
               )}
               <div className="text-right text-xs font-mono text-slate-400">
-                <div>{sampleRate} Hz</div>
-                <div className="text-emerald-400 font-bold uppercase">{audioFormat} (16-bit)</div>
+                <div className="text-purple-300 font-bold">{activePreset.name}</div>
+                <div>{sampleRate.toLocaleString()} Hz • {activePreset.bitDepth}-bit</div>
+                <div className="text-emerald-400 font-bold uppercase">{audioFormat}</div>
               </div>
             </div>
+          </div>
+
+          {/* VAD Status Banner */}
+          <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs">
+            <div className="flex items-center gap-2">
+              <span className={`w-2 h-2 rounded-full ${
+                activePreset.vad.enabled
+                  ? isRecording && !isPaused ? 'bg-emerald-400 animate-ping' : 'bg-emerald-500'
+                  : 'bg-slate-500'
+              }`} />
+              <span className="font-semibold text-slate-300">
+                {activePreset.vad.enabled
+                  ? `VAD Enabled (${activePreset.vad.mode.toUpperCase()})`
+                  : 'VAD Continuous Mode (Bypassed)'}
+              </span>
+            </div>
+            <span className="font-mono text-[11px] text-slate-400">
+              {activePreset.vad.enabled
+                ? `Threshold: ${activePreset.vad.thresholdDb} dBFS • Hangover: ${activePreset.vad.speechHangoverMs}ms`
+                : '100% Uninterrupted Stream'}
+            </span>
           </div>
 
           {/* Dual Stereo VU Peak Meters */}

@@ -4,8 +4,50 @@
 [![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20iOS%20%7C%20Windows%20%7C%20macOS%20%7C%20Web-brightgreen.svg)]()
 [![Languages](https://img.shields.io/badge/Languages-22%20Polyglot%20Stacks-orange.svg)]()
 [![Compliance](https://img.shields.io/badge/Compliance-1400Hz%20Dual--Party%20Consent-purple.svg)]()
+[![Web Audio](https://img.shields.io/badge/Web%20Audio-Dual--Channel%20Matrix%20%26%20DSP-emerald.svg)]()
 
 > **KBT_CallRecorder** is an advanced, production-grade multi-platform call recording research architecture and capstone project designed for international programming students. Inspired by market leaders including **Cube ACR, Talker ACR, ACR Phone, All Call Recorder, TapeACall Pro, Cube ACR (iOS), and Automatic Call Recorder (iOS)**.
+
+---
+
+## 🎛️ New Capabilities & Highlights
+
+### 1. Recording Presets & DSP Environments
+Switch between production recording environments with one click, or create, persist, and customize your own profiles with sample rate, bit depth, preamp gain, and Voice Activity Detection (VAD):
+- **Podcasting**: 48,000 Hz, 24-bit PCM, Stereo dual-speaker separation, moderate VAD (-32 dB threshold, 1200ms silence timeout, 350ms speech hangover).
+- **Voice Memo**: 22,050 Hz, 16-bit Mono, MP3 container, aggressive VAD (-22 dB threshold, 800ms silence truncation, 200ms hangover) for fast, lightweight dictations.
+- **High-Fidelity Music**: 96,000 Hz, 32-bit Float, transparent 0 dB preamp gain, zero dynamic compression, AGC disabled, VAD continuous pass-through.
+- **Interview Studio**: 44,100 Hz, 24-bit Stereo, gentle VAD (-36 dB threshold, 1500ms hangover) tuned for journalistic cross-examination.
+- **Courtroom Legal Vault**: 48,000 Hz, 24-bit Dual-Track, continuous uninterrupted evidentiary capture with 1400Hz periodic consent injection.
+- **Custom Preset Creator**: Save bespoke configurations with custom names, sample rates (16kHz–192kHz), quantization (16, 24, 32-bit), gain, and VAD thresholds. Presets synchronize with Firebase Firestore (`users/{userId}/recording_presets`) and browser local storage.
+
+### 2. Bulk Export & JSZip Archiving
+- Select multiple recordings via individual checkboxes or click **Select All**.
+- Download as a single compressed ZIP archive utilizing **JSZip**:
+  - **WAV ZIP**: 16-bit uncompressed linear PCM audio files.
+  - **MP3 ZIP**: MPEG Layer-3 audio with embedded ID3v2 metadata (caller name, app platform, SHA-256 checksum, GPS coordinates).
+  - **Full Bundle**: Complete archive containing both audio formats, cryptographic compliance audit JSON certificates, and a master `BATCH_EXPORT_MANIFEST.json`.
+- Interactive progress bar with real-time encoding and packaging status.
+
+### 3. Real-Time Search & Vault Filtering
+- Instantly filter recordings in the **Web Audio Matrix & Vault** tab by:
+  - Caller name or phone number / handle (e.g., `Elena`, `+1 (415)`)
+  - Target ingestion route (WhatsApp, Cellular, Telegram, Skype, WeChat)
+  - Geographic region or GPS coordinates (e.g., `London`, `San Francisco`, `Berlin`)
+  - Transcription keyword or speaker name
+- One-click platform filter chips with live counts and authentic vector brand badges.
+- Format selector pills (WAV, MP3, Opus).
+- Instant counter and one-click "Reset all filters" button.
+
+### 4. RecForge II Pro Field Deck & Geolocation Telemetry
+- Dictaphone deck inspired by RecForge II with hardware VU peak meters, manual preamp gain slider (-12dB to +18dB), and Automatic Gain Control (AGC).
+- Integrates HTML5 `navigator.geolocation` with fallback academic geofencing (California, UK, Germany, New York, Japan, Singapore).
+- Real-time satellite fix indicator with DMS formatting, altitude, speed, and legal consent classification (All-Party vs One-Party vs Strict Criminal).
+
+### 5. Audio Editor DSP (Spectral Subtraction Background Noise Removal)
+- Web Audio API DSP pipeline that performs frequency-domain FFT spectral analysis.
+- Computes noise power spectrum estimates and subtracts steady-state line hiss, ambient HVAC rumble, and carrier static.
+- A/B auditioning (Raw Noisy, Cleaned Signal, Residual Noise) with WAV export.
 
 ---
 
@@ -75,6 +117,10 @@ To avoid legal problems across strict jurisdictions, recording cannot proceed si
 - **Cellular Ingestion**: Uses `AudioSource.VOICE_COMMUNICATION` with telephony state listeners to match numbers with contact identities. On iOS, leverages the 3-way conference bridge model.
 - **VoIP Interception**: Uses Android Accessibility tree inspection to detect incoming/outgoing sessions from WhatsApp, Skype, Telegram, and WeChat. Runs a software-defined audio loopback bridge concurrently with the VoIP thread, coupled with the signature Cube ACR floating overlay widget.
 
+### 3. Cube ACR Mobile Simulator & Scheduled Fake Calls
+- Realistic smartphone viewport running incoming and outgoing call simulations.
+- **Scheduled Call Simulator**: Schedule future calls with configurable delays (5s, 15s, 30s, 60s), target platform, contact profile, and optional auto-answer. Synthesizes authentic ringtones (PSTN dual-frequency 440/480Hz or VoIP melodic chime) via Web Audio API.
+
 ---
 
 ## 🚀 Milestone Implementation Plan
@@ -82,14 +128,6 @@ To avoid legal problems across strict jurisdictions, recording cannot proceed si
 - **🔥 Milestone 1: Low-Level Audio Ingestion & OS Hooking** (C, C++, Rust, Kotlin, Dart, Bash, PowerShell)
 - **⚡ Milestone 2: Signaling, Mixing & Processing Pipeline** (Java, C#, TypeScript, JavaScript, PHP)
 - **📊 Milestone 3: Scale Ingestion, Analytics & Compliance Auditing** (Go, Ruby, Python, SQL, R, Scala, MATLAB, COBOL)
-
----
-
-## 💾 Hybrid Multi-Language Interface (Rust Ring Buffer <-> Java Virtual Thread Mixer)
-
-The core challenge of this project is the boundary where high-performance native collection meets backend streaming pipelines. The codebase includes a production-grade template featuring:
-- **Rust Memory Ring Buffer Bridge** (`kbt_ring_buffer.rs`) exposing zero-copy FFI functions: `kbt_ring_create`, `kbt_ring_write_chunk`, `kbt_ring_read_interleaved`, and `kbt_ring_destroy`.
-- **Java Virtual Thread Mixer** (`AudioMixerEngine.java`) binding via modern Java 22+ Foreign Function & Memory (FFM) API or JNI, executing concurrent track normalization and downmixing across non-blocking virtual threads.
 
 ---
 

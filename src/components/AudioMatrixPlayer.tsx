@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Play,
   Pause,
@@ -21,7 +21,12 @@ import {
   Sparkles,
   MapPin,
   Lock,
-  Layers
+  Layers,
+  Search,
+  X,
+  Filter,
+  Check,
+  FolderArchive
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -44,6 +49,7 @@ import {
   triggerFileDownload,
   exportBatchRecordingsZip
 } from '../utils/audioExport';
+import { renderAppTypeIcon } from '../data/brandIcons';
 
 interface AudioMatrixPlayerProps {
   records: CallRecordItem[];
@@ -56,19 +62,61 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
   const [channelMode, setChannelMode] = useState<'stereo' | 'local-only' | 'remote-only'>('stereo');
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
 
+  // Search & Filter State (Real-Time Search Bar)
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedAppFilter, setSelectedAppFilter] = useState<string>('all');
+  const [selectedFormatFilter, setSelectedFormatFilter] = useState<string>('all');
+
   // Batch Export selection states
   const [selectedRecordIds, setSelectedRecordIds] = useState<Set<string>>(new Set());
   const [isExportingBatch, setIsExportingBatch] = useState<boolean>(false);
   const [batchStatusText, setBatchStatusText] = useState<string>('');
+  const [batchProgressPct, setBatchProgressPct] = useState<number>(0);
   const [showStorageAnalytics, setShowStorageAnalytics] = useState<boolean>(true);
 
-  const activeRecord = records.find((r) => r.id === selectedRecordId) || records[0];
+  // Filter recordings in real-time based on query and filters
+  const filteredRecords = useMemo(() => {
+    return records.filter((r) => {
+      // Platform filter
+      if (selectedAppFilter !== 'all' && r.appType !== selectedAppFilter) {
+        return false;
+      }
+      // Format filter
+      if (selectedFormatFilter !== 'all' && (r.audioFormat || (r.id.startsWith('RF2') ? 'wav' : 'opus')) !== selectedFormatFilter) {
+        return false;
+      }
+      // Real-time search query
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const matchesName = r.callerName.toLowerCase().includes(q);
+        const matchesNumber = r.callerNumber.toLowerCase().includes(q);
+        const matchesApp = r.appType.toLowerCase().includes(q);
+        const matchesId = r.id.toLowerCase().includes(q);
+        const matchesRegion =
+          r.geolocation?.regionName?.toLowerCase().includes(q) ||
+          r.geolocation?.region?.toLowerCase().includes(q);
+        const matchesTranscript = r.transcript?.some(
+          (t) => t.text.toLowerCase().includes(q) || t.speaker.toLowerCase().includes(q)
+        );
+        if (!matchesName && !matchesNumber && !matchesApp && !matchesId && !matchesRegion && !matchesTranscript) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [records, searchQuery, selectedAppFilter, selectedFormatFilter]);
+
+  const activeRecord =
+    filteredRecords.find((r) => r.id === selectedRecordId) ||
+    filteredRecords[0] ||
+    records.find((r) => r.id === selectedRecordId) ||
+    records[0];
 
   useEffect(() => {
-    if (records.length > 0 && !records.some((r) => r.id === selectedRecordId)) {
-      setSelectedRecordId(records[0].id);
+    if (filteredRecords.length > 0 && !filteredRecords.some((r) => r.id === selectedRecordId)) {
+      setSelectedRecordId(filteredRecords[0].id);
     }
-  }, [records, selectedRecordId]);
+  }, [filteredRecords, selectedRecordId]);
 
   useEffect(() => {
     let interval: number;
@@ -177,26 +225,30 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
   };
 
   const handleSelectAll = () => {
-    if (selectedRecordIds.size === records.length) {
+    if (selectedRecordIds.size === filteredRecords.length) {
       setSelectedRecordIds(new Set());
     } else {
-      setSelectedRecordIds(new Set(records.map((r) => r.id)));
+      setSelectedRecordIds(new Set(filteredRecords.map((r) => r.id)));
     }
   };
 
   // Execute Batch Export to ZIP
   const handleBatchExportZip = async (format: 'wav' | 'mp3' | 'both') => {
-    const targetRecords = records.filter((r) =>
+    const targetRecords = filteredRecords.filter((r) =>
       selectedRecordIds.size > 0 ? selectedRecordIds.has(r.id) : true
     );
     if (targetRecords.length === 0) return;
 
     setIsExportingBatch(true);
+    setBatchProgressPct(10);
     try {
       const zipBlob = await exportBatchRecordingsZip(
         targetRecords,
         format,
-        (_pct, text) => setBatchStatusText(text)
+        (pct, text) => {
+          setBatchProgressPct(pct);
+          setBatchStatusText(text);
+        }
       );
       triggerFileDownload(
         zipBlob,
@@ -208,6 +260,7 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
     } finally {
       setIsExportingBatch(false);
       setBatchStatusText('');
+      setBatchProgressPct(0);
     }
   };
 
@@ -267,69 +320,218 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
 
   return (
     <div className="space-y-6">
-      {/* Top Batch Operations & Storage Toggle Bar */}
-      <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 flex flex-wrap items-center justify-between gap-4">
+      {/* 🔍 REAL-TIME SEARCH & VAULT FILTER BAR */}
+      <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-4">
+        {/* Top Search Input Row */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[260px]">
+            <Search className="w-4 h-4 text-purple-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search recordings by caller name, number, app, or GPS region..."
+              className="w-full pl-9 pr-9 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500/50 transition-all font-sans"
+            />
+            {searchQuery && (
+              <button
+                onClick={() => setSearchQuery('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
+                title="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setShowStorageAnalytics(!showStorageAnalytics)}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors ${
+                showStorageAnalytics
+                  ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                  : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:bg-slate-800'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Storage Metrics</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Quick Filter Chips (Platform & Format) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-800/60 text-xs">
+          {/* Platform Pills */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-slate-400 text-[11px] font-mono mr-1">App:</span>
+            {[
+              { id: 'all', label: 'All Apps', count: records.length },
+              { id: 'cellular', label: 'Cellular', count: records.filter((r) => r.appType === 'cellular').length },
+              { id: 'whatsapp', label: 'WhatsApp', count: records.filter((r) => r.appType === 'whatsapp').length },
+              { id: 'telegram', label: 'Telegram', count: records.filter((r) => r.appType === 'telegram').length },
+              { id: 'skype', label: 'Skype', count: records.filter((r) => r.appType === 'skype').length },
+              { id: 'wechat', label: 'WeChat', count: records.filter((r) => r.appType === 'wechat').length },
+            ].map((app) => {
+              const isSel = selectedAppFilter === app.id;
+              return (
+                <button
+                  key={app.id}
+                  onClick={() => setSelectedAppFilter(app.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 border ${
+                    isSel
+                      ? 'bg-purple-600 text-white border-purple-500 shadow-sm shadow-purple-600/30'
+                      : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  {app.id !== 'all' && (
+                    <span className="w-3 h-3 flex items-center justify-center">
+                      {renderAppTypeIcon(app.id, 'w-3 h-3')}
+                    </span>
+                  )}
+                  <span>{app.label}</span>
+                  <span className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono ${
+                    isSel ? 'bg-black/30 text-purple-200' : 'bg-slate-800 text-slate-500'
+                  }`}>
+                    {app.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Format Filter Pills */}
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400 text-[11px] font-mono mr-1">Format:</span>
+            {[
+              { id: 'all', label: 'All' },
+              { id: 'wav', label: 'WAV' },
+              { id: 'mp3', label: 'MP3' },
+              { id: 'opus', label: 'Opus' },
+            ].map((fmt) => {
+              const isSel = selectedFormatFilter === fmt.id;
+              return (
+                <button
+                  key={fmt.id}
+                  onClick={() => setSelectedFormatFilter(fmt.id)}
+                  className={`px-2 py-0.5 rounded-lg text-[11px] font-mono uppercase transition-all border ${
+                    isSel
+                      ? 'bg-emerald-600 text-white border-emerald-500'
+                      : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:bg-slate-800'
+                  }`}
+                >
+                  {fmt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Results Counter & Active Filter Reset */}
+        {(searchQuery || selectedAppFilter !== 'all' || selectedFormatFilter !== 'all') && (
+          <div className="flex items-center justify-between text-xs text-slate-400 bg-slate-950/40 px-3 py-1.5 rounded-xl border border-slate-800/80">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+              <span>
+                Showing <strong className="text-white">{filteredRecords.length}</strong> of{' '}
+                <strong className="text-white">{records.length}</strong> recordings
+                {searchQuery ? ` matching "${searchQuery}"` : ''}
+              </span>
+            </div>
+            <button
+              onClick={() => {
+                setSearchQuery('');
+                setSelectedAppFilter('all');
+                setSelectedFormatFilter('all');
+              }}
+              className="text-purple-400 hover:text-purple-300 font-semibold underline text-xs ml-3"
+            >
+              Reset all filters
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 📦 BULK EXPORT TOOLBAR (JSZip Archive Packaging) */}
+      <div className="p-4 rounded-2xl bg-gradient-to-r from-purple-950/30 via-slate-900 to-indigo-950/30 border border-purple-500/30 flex flex-wrap items-center justify-between gap-4 shadow-lg">
         <div className="flex items-center gap-3">
           <button
             onClick={handleSelectAll}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors"
+            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors shadow-sm"
           >
-            {selectedRecordIds.size === records.length ? (
-              <CheckSquare className="w-4 h-4 text-purple-400" />
+            {selectedRecordIds.size === filteredRecords.length && filteredRecords.length > 0 ? (
+              <CheckSquare className="w-4 h-4 text-purple-400 fill-purple-950" />
             ) : (
               <Square className="w-4 h-4 text-slate-400" />
             )}
             <span>
-              {selectedRecordIds.size === records.length ? 'Deselect All' : `Select All (${records.length})`}
+              {selectedRecordIds.size === filteredRecords.length && filteredRecords.length > 0
+                ? 'Deselect All'
+                : `Select All (${filteredRecords.length})`}
             </span>
           </button>
 
-          {selectedRecordIds.size > 0 && (
-            <span className="text-xs text-purple-300 font-mono font-bold bg-purple-500/10 px-2.5 py-1 rounded-lg border border-purple-500/20">
-              {selectedRecordIds.size} Selected
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-purple-300 font-mono font-bold bg-purple-500/10 px-3 py-1.5 rounded-xl border border-purple-500/20 flex items-center gap-1.5">
+              <FolderArchive className="w-3.5 h-3.5 text-purple-400" />
+              <span>
+                {selectedRecordIds.size > 0
+                  ? `${selectedRecordIds.size} Calls Selected`
+                  : `Export All ${filteredRecords.length} Filtered`}
+              </span>
             </span>
-          )}
+          </div>
         </div>
 
-        {/* Batch Export Buttons */}
+        {/* Action Buttons for Bulk ZIP Export */}
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => handleBatchExportZip('wav')}
-            disabled={isExportingBatch}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-purple-600/30 transition-all active:scale-95"
+            disabled={isExportingBatch || filteredRecords.length === 0}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-purple-600/30 transition-all active:scale-95"
+            title="Download selected recordings as 16-bit WAV files in a single ZIP"
           >
             {isExportingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Archive className="w-3.5 h-3.5" />}
-            <span>Batch Export (WAV ZIP)</span>
+            <span>Bulk ZIP (WAV)</span>
           </button>
 
           <button
             onClick={() => handleBatchExportZip('mp3')}
-            disabled={isExportingBatch}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-indigo-600/30 transition-all active:scale-95"
+            disabled={isExportingBatch || filteredRecords.length === 0}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-indigo-600/30 transition-all active:scale-95"
+            title="Download selected recordings as MP3 files with ID3 metadata in a single ZIP"
           >
             {isExportingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-            <span>Batch Export (MP3 ZIP)</span>
+            <span>Bulk ZIP (MP3)</span>
           </button>
 
           <button
-            onClick={() => setShowStorageAnalytics(!showStorageAnalytics)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
-              showStorageAnalytics
-                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                : 'bg-slate-800 text-slate-400 border-slate-700'
-            }`}
+            onClick={() => handleBatchExportZip('both')}
+            disabled={isExportingBatch || filteredRecords.length === 0}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-emerald-600/30 transition-all active:scale-95"
+            title="Download complete archive containing both WAV & MP3 formats, audit certificates, and BATCH_EXPORT_MANIFEST.json"
           >
-            <BarChart3 className="w-3.5 h-3.5" />
-            <span>Storage Analytics</span>
+            {isExportingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderArchive className="w-3.5 h-3.5" />}
+            <span>Full Bundle (ZIP + Audit)</span>
           </button>
         </div>
       </div>
 
-      {/* Batch Export Progress Banner */}
+      {/* Batch Export Dynamic Progress Bar & Modal Banner */}
       {isExportingBatch && (
-        <div className="p-3.5 rounded-xl bg-purple-950/40 border border-purple-500/40 flex items-center gap-3 text-xs text-purple-200 animate-pulse">
-          <Loader2 className="w-4 h-4 animate-spin text-purple-400 shrink-0" />
-          <span>{batchStatusText || 'Preparing batch export bundle with metadata...'}</span>
+        <div className="p-4 rounded-2xl bg-slate-900 border border-purple-500/50 shadow-xl space-y-2 animate-fadeIn">
+          <div className="flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2 text-purple-300 font-semibold">
+              <Loader2 className="w-4 h-4 animate-spin text-purple-400" />
+              <span>{batchStatusText || 'Creating JSZip archive container...'}</span>
+            </div>
+            <span className="font-mono text-xs text-purple-300 font-bold">{batchProgressPct}%</span>
+          </div>
+          <div className="w-full bg-slate-950 h-2.5 rounded-full overflow-hidden border border-slate-800">
+            <div
+              className="bg-gradient-to-r from-purple-500 via-indigo-500 to-emerald-400 h-full transition-all duration-300 rounded-full"
+              style={{ width: `${Math.max(8, batchProgressPct)}%` }}
+            />
+          </div>
         </div>
       )}
 
@@ -421,43 +623,67 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
       )}
 
       {/* Recording Selector Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-2">
-        {records.map((rec) => {
-          const isSelected = selectedRecordIds.has(rec.id);
-          return (
-            <button
-              key={rec.id}
-              onClick={() => {
-                setSelectedRecordId(rec.id);
-                setIsPlaying(false);
-                setPlaybackProgress(0);
-              }}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border flex items-center gap-2 ${
-                selectedRecordId === rec.id
-                  ? 'bg-purple-600 text-white border-purple-500 shadow-md shadow-purple-600/30'
-                  : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
-              }`}
-            >
+      {filteredRecords.length === 0 ? (
+        <div className="p-8 text-center text-slate-400 bg-slate-900 rounded-2xl border border-slate-800 space-y-3">
+          <Search className="w-8 h-8 mx-auto text-slate-600" />
+          <p className="font-semibold text-white text-sm">No recordings match your search criteria</p>
+          <p className="text-xs text-slate-500">
+            Try adjusting your search query or reset the platform/format filters.
+          </p>
+          <button
+            onClick={() => {
+              setSearchQuery('');
+              setSelectedAppFilter('all');
+              setSelectedFormatFilter('all');
+            }}
+            className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-colors inline-block"
+          >
+            Clear Search & Filters
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 overflow-x-auto pb-2">
+          {filteredRecords.map((rec) => {
+            const isSelected = selectedRecordIds.has(rec.id);
+            const isCurrent = activeRecord?.id === rec.id;
+            return (
               <div
-                onClick={(e) => toggleSelectRecord(rec.id, e)}
-                className="hover:scale-110 transition-transform"
-                title="Select for batch export"
+                key={rec.id}
+                onClick={() => {
+                  setSelectedRecordId(rec.id);
+                  setIsPlaying(false);
+                  setPlaybackProgress(0);
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border flex items-center gap-2 cursor-pointer ${
+                  isCurrent
+                    ? 'bg-purple-600 text-white border-purple-500 shadow-md shadow-purple-600/30'
+                    : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
+                }`}
               >
-                {isSelected ? (
-                  <CheckSquare className="w-4 h-4 text-purple-200 fill-purple-700" />
-                ) : (
-                  <Square className="w-4 h-4 text-slate-500" />
-                )}
+                <div
+                  onClick={(e) => toggleSelectRecord(rec.id, e)}
+                  className="hover:scale-110 transition-transform p-0.5"
+                  title="Toggle select for batch export"
+                >
+                  {isSelected ? (
+                    <CheckSquare className="w-4 h-4 text-purple-200 fill-purple-700" />
+                  ) : (
+                    <Square className="w-4 h-4 text-slate-500" />
+                  )}
+                </div>
+                <span className="w-3.5 h-3.5 flex items-center justify-center">
+                  {renderAppTypeIcon(rec.appType, 'w-3.5 h-3.5')}
+                </span>
+                <span className="capitalize">{rec.appType}</span>
+                <span className="opacity-75 font-mono">({rec.callerName.split(' ')[0]})</span>
+                <span className="px-1.5 py-0.2 rounded bg-black/30 text-[10px] font-mono">
+                  {formatDuration(rec.durationSeconds)}
+                </span>
               </div>
-              <span className="capitalize">{rec.appType}</span>
-              <span className="opacity-70 font-mono">({rec.callerName.split(' ')[0]})</span>
-              <span className="px-1.5 py-0.2 rounded bg-black/30 text-[10px]">
-                {formatDuration(rec.durationSeconds)}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Main Review Deck */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

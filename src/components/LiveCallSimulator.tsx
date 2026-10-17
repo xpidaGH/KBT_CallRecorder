@@ -37,6 +37,7 @@ import {
 import { audioEngine } from '../utils/audioEngine';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { collection, doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { renderAppTypeIcon } from '../data/brandIcons';
 
 export interface CallRecordItem {
   id: string;
@@ -60,6 +61,7 @@ export interface CallRecordItem {
   };
   audioFormat?: 'wav' | 'mp3' | 'opus';
   encryptionStatus?: 'aes256' | 'unencrypted' | 'zkp_vault';
+  callDirection?: 'incoming' | 'outgoing';
 }
 
 export interface ScheduledFakeCall {
@@ -656,13 +658,12 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
             </div>
             <div className="grid grid-cols-3 gap-1">
               {[
-                { id: 'cellular', label: 'Cellular', icon: Phone },
-                { id: 'whatsapp', label: 'WhatsApp', icon: MessageSquare, color: 'text-emerald-400' },
-                { id: 'telegram', label: 'Telegram', icon: Radio, color: 'text-sky-400' },
-                { id: 'skype', label: 'Skype', icon: MessageSquare, color: 'text-blue-400' },
-                { id: 'wechat', label: 'WeChat', icon: MessageSquare, color: 'text-green-500' }
+                { id: 'cellular', label: 'Cellular' },
+                { id: 'whatsapp', label: 'WhatsApp' },
+                { id: 'telegram', label: 'Telegram' },
+                { id: 'skype', label: 'Skype' },
+                { id: 'wechat', label: 'WeChat' }
               ].map((app) => {
-                const Icon = app.icon;
                 const isSel = appType === app.id;
                 return (
                   <button
@@ -672,13 +673,15 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
                       setActiveCallerOverride(null);
                       setAppType(app.id as unknown as typeof appType);
                     }}
-                    className={`px-2 py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1 transition-all ${
+                    className={`px-2 py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${
                       isSel
                         ? 'bg-purple-600 text-white shadow-sm shadow-purple-500/50 scale-[1.02]'
                         : 'bg-slate-800/80 hover:bg-slate-800 text-slate-300 border border-slate-700/50'
                     } ${callState !== 'idle' && callState !== 'ended' ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
-                    <Icon className="w-3 h-3" />
+                    <span className="w-3.5 h-3.5 flex items-center justify-center">
+                      {renderAppTypeIcon(app.id, 'w-3.5 h-3.5')}
+                    </span>
                     <span className="truncate">{app.label}</span>
                   </button>
                 );

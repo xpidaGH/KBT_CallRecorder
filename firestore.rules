@@ -51,6 +51,14 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
 
+      // User recording presets subcollection
+      match /recording_presets/{presetId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && incoming().userId == userId && isValidId(presetId);
+        allow update: if isOwner(userId) && incoming().userId == existing().userId;
+        allow delete: if isOwner(userId);
+      }
+
       // User chat messages history
       match /chats/{chatId} {
         allow get, list: if isOwner(userId);

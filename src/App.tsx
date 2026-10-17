@@ -33,6 +33,7 @@ import { GeminiChatbot } from './components/GeminiChatbot';
 import { AudioEditorDsp } from './components/AudioEditorDsp';
 import { RecForgeRecorder } from './components/RecForgeRecorder';
 import { USER_GUIDE_TRANSLATIONS } from './data/translations';
+import { INITIAL_SEED_RECORDINGS } from './data/simulatorData';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { collection, doc, setDoc, getDocs, onSnapshot } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
@@ -46,58 +47,8 @@ export default function App() {
   const [selectedLanguage, setSelectedLanguage] = useState<string>('en');
   const [user, setUser] = useState<User | null>(null);
 
-  // Initial seed recordings library
-  const [recordings, setRecordings] = useState<CallRecordItem[]>([
-    {
-      id: 'CALL-2026-X99',
-      callerName: 'Elena Rostova (WhatsApp)',
-      callerNumber: '+44 7700 900341',
-      appType: 'whatsapp',
-      durationSeconds: 32,
-      timestamp: 'Today, 09:24 AM',
-      complianceMode: '1400hz',
-      beepsInjected: 3,
-      sha256Checksum: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
-      transcript: [
-        { speaker: 'Local Speaker', text: 'Hi Elena! Just verifying our VoIP accessibility recording.', time: '00:02' },
-        { speaker: 'Remote Caller', text: 'Hey! The 1400Hz intermittent compliance beep was audible and clear.', time: '00:06' },
-        { speaker: 'Local Speaker', text: 'Great, the AAudio capture buffer is streaming without frame drops.', time: '00:15' },
-        { speaker: 'Remote Caller', text: 'Ready to submit Milestone 1 and 2 to the university portal.', time: '00:26' }
-      ],
-      audioFormat: 'opus',
-      encryptionStatus: 'aes256',
-      geolocation: {
-        latitude: 51.5074,
-        longitude: -0.1278,
-        region: 'London, UK (Cellular Gateway Node)',
-        accuracy: 3.8
-      }
-    },
-    {
-      id: 'CALL-2026-Y42',
-      callerName: 'Dr. Marcus Vance',
-      callerNumber: '+1 (415) 890-2194',
-      appType: 'cellular',
-      durationSeconds: 24,
-      timestamp: 'Yesterday, 04:15 PM',
-      complianceMode: 'verbal',
-      beepsInjected: 0,
-      sha256Checksum: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-      transcript: [
-        { speaker: 'Local Speaker', text: 'Notice: This cellular call is being recorded for legal compliance.', time: '00:01' },
-        { speaker: 'Remote Caller', text: 'Consent noted. Looking forward to reviewing the Rust-Java FFI bridge.', time: '00:05' },
-        { speaker: 'Local Speaker', text: 'Sending the S3 chunk streaming specs via Go backend now.', time: '00:14' }
-      ],
-      audioFormat: 'wav',
-      encryptionStatus: 'zkp_vault',
-      geolocation: {
-        latitude: 37.7749,
-        longitude: -122.4194,
-        region: 'San Francisco, CA (GPS High-Accuracy)',
-        accuracy: 2.1
-      }
-    }
-  ]);
+  // Centralized initial seed recordings library (5 multi-platform recordings across PSTN & VoIP)
+  const [recordings, setRecordings] = useState<CallRecordItem[]>(INITIAL_SEED_RECORDINGS);
 
   // Sync recordings with Firestore when user logs in
   useEffect(() => {

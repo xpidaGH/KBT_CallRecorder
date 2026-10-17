@@ -16,15 +16,21 @@ const PORT = 3000;
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// Shared server-side Gemini AI client with telemetry user-agent header
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
+// Lazy server-side Gemini AI client with telemetry user-agent header
+function getAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured. Please configure GEMINI_API_KEY in the Secrets panel.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
     },
-  },
-});
+  });
+}
 
 // ==============================================================================
 // 1. Audio Transcription using gemini-3.5-transcribe
@@ -43,6 +49,7 @@ app.post('/api/gemini/transcribe', async (req, res) => {
       },
     };
 
+    const ai = getAiClient();
     const response = await ai.models.generateContent({
       model: 'gemini-3.5-transcribe',
       contents: {
@@ -76,6 +83,7 @@ app.post('/api/gemini/maps-grounding', async (req, res) => {
     const { query, location } = req.body;
     const prompt = query || 'Find telecommunications regulation authorities, legal aid centers, or carrier offices near ' + (location || 'California');
 
+    const ai = getAiClient();
     const response = await ai.models.generateContent({
       model: 'gemini-3.8-flash',
       contents: prompt,
@@ -133,6 +141,7 @@ app.post('/api/gemini/chat', async (req, res) => {
       parts: [{ text: m.content }],
     }));
 
+    const ai = getAiClient();
     const response = await ai.models.generateContent({
       model: selectedModel,
       contents,
@@ -158,23 +167,28 @@ app.post('/api/gemini/chat', async (req, res) => {
 // Development / Production Middleware (Vite SPA integration)
 // ==============================================================================
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
-    });
-  }
+  try {
+    if (process.env.NODE_ENV !== 'production') {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      app.use(express.static(path.resolve(__dirname, 'dist')));
+      app.get('*', (req, res) => {
+        res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+      });
+    }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[KBT_CallRecorder] Server listening on http://0.0.0.0:${PORT}`);
-  });
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`[KBT_CallRecorder] Server listening on http://0.0.0.0:${PORT}`);
+    });
+  } catch (err) {
+    console.error('[KBT_CallRecorder] Server startup failure:', err);
+    process.exit(1);
+  }
 }
 
 startServer();
