@@ -26,7 +26,20 @@ import {
   X,
   Filter,
   Check,
-  FolderArchive
+  FolderArchive,
+  Tag,
+  Plus,
+  Calendar,
+  FileAudio,
+  CheckCircle2,
+  Cloud,
+  CloudOff,
+  GitCompare,
+  Split,
+  Trash2,
+  AlertTriangle,
+  Table,
+  LayoutList
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -42,6 +55,7 @@ import {
 } from 'recharts';
 import { CallRecordItem } from './LiveCallSimulator';
 import { audioEngine } from '../utils/audioEngine';
+import { AudioComparisonMatrix } from './AudioComparisonMatrix';
 import {
   generateSynthesizedPcm,
   encodePcmToWav,
@@ -50,22 +64,57 @@ import {
   exportBatchRecordingsZip
 } from '../utils/audioExport';
 import { renderAppTypeIcon } from '../data/brandIcons';
+import { PRESET_CALL_TAGS, getTagBadgeStyle } from '../data/simulatorData';
+import { deleteDoc, doc } from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 
 interface AudioMatrixPlayerProps {
   records: CallRecordItem[];
+  onUpdateRecordTags?: (recordId: string, tags: string[]) => void;
+  onDeleteRecords?: (recordIds: string[]) => Promise<void> | void;
+  cloudSyncEnabled?: boolean;
+  onOpenSettings?: () => void;
 }
 
-export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records }) => {
+export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
+  records,
+  onUpdateRecordTags,
+  onDeleteRecords,
+  cloudSyncEnabled,
+  onOpenSettings
+}) => {
   const [selectedRecordId, setSelectedRecordId] = useState<string>(records[0]?.id || '');
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playbackProgress, setPlaybackProgress] = useState<number>(0);
   const [channelMode, setChannelMode] = useState<'stereo' | 'local-only' | 'remote-only'>('stereo');
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
 
-  // Search & Filter State (Real-Time Search Bar)
+  // Search & Filter State (Real-Time Search Bar & Tag/Date Filters)
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedAppFilter, setSelectedAppFilter] = useState<string>('all');
   const [selectedFormatFilter, setSelectedFormatFilter] = useState<string>('all');
+  const [selectedTagFilters, setSelectedTagFilters] = useState<string[]>([]);
+  const [selectedDateFilter, setSelectedDateFilter] = useState<'all' | 'today' | 'yesterday' | 'older'>('all');
+
+  // Local tag mapping for real-time reactivity
+  const [localTagsMap, setLocalTagsMap] = useState<Record<string, string[]>>({});
+  const [customTagInput, setCustomTagInput] = useState<string>('');
+
+  // Helper to retrieve live tags for any record
+  const getRecordTags = (rec: CallRecordItem): string[] => {
+    if (localTagsMap[rec.id]) return localTagsMap[rec.id];
+    return rec.tags || [];
+  };
+
+  // Dynamically aggregate all available tags from presets and actual recordings
+  const allAvailableTags = useMemo(() => {
+    const tagSet = new Set<string>(PRESET_CALL_TAGS);
+    records.forEach((r) => {
+      const rTags = localTagsMap[r.id] || r.tags || [];
+      rTags.forEach((t) => tagSet.add(t));
+    });
+    return Array.from(tagSet);
+  }, [records, localTagsMap]);
 
   // Batch Export selection states
   const [selectedRecordIds, setSelectedRecordIds] = useState<Set<string>>(new Set());
@@ -74,7 +123,41 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
   const [batchProgressPct, setBatchProgressPct] = useState<number>(0);
   const [showStorageAnalytics, setShowStorageAnalytics] = useState<boolean>(true);
 
-  // Filter recordings in real-time based on query and filters
+  // Bulk and single deletion states & feedback
+  const [isDeletingBatch, setIsDeletingBatch] = useState<boolean>(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState<boolean>(false);
+  const [recordsToDelete, setRecordsToDelete] = useState<CallRecordItem[]>([]);
+  const [deleteSuccessToast, setDeleteSuccessToast] = useState<{
+    count: number;
+    names: string[];
+    timestamp: number;
+  } | null>(null);
+  const [vaultViewMode, setVaultViewMode] = useState<'table' | 'chips'>('table');
+
+  // Individual Export state & toast feedback
+  const [downloadingTarget, setDownloadingTarget] = useState<string | null>(null);
+  const [downloadToast, setDownloadToast] = useState<{
+    id: string;
+    filename: string;
+    format: 'WAV' | 'MP3';
+    callerName: string;
+    sizeEstimate: string;
+  } | null>(null);
+
+  // Comparative A/B Playback & Waveform Overlay State
+  const [isComparing, setIsComparing] = useState<boolean>(false);
+  const [compareTrackBId, setCompareTrackBId] = useState<string | undefined>(undefined);
+
+  const handleStartCompareWith = (targetRecordId: string) => {
+    setCompareTrackBId(targetRecordId);
+    setIsComparing(true);
+    if (isPlaying) {
+      setIsPlaying(false);
+      audioEngine.stopCallSimulation();
+    }
+  };
+
+  // Filter recordings in real-time based on query, date, tags, app, and format
   const filteredRecords = useMemo(() => {
     return records.filter((r) => {
       // Platform filter
@@ -85,11 +168,37 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
       if (selectedFormatFilter !== 'all' && (r.audioFormat || (r.id.startsWith('RF2') ? 'wav' : 'opus')) !== selectedFormatFilter) {
         return false;
       }
-      // Real-time search query
+      // Date filter
+      if (selectedDateFilter !== 'all') {
+        const lowerTs = (r.timestamp || '').toLowerCase();
+        if (selectedDateFilter === 'today' && !lowerTs.includes('today')) {
+          return false;
+        }
+        if (selectedDateFilter === 'yesterday' && !lowerTs.includes('yesterday')) {
+          return false;
+        }
+        if (selectedDateFilter === 'older' && (lowerTs.includes('today') || lowerTs.includes('yesterday'))) {
+          return false;
+        }
+      }
+      // Multi-select Tag filter
+      const rTags = localTagsMap[r.id] || r.tags || [];
+      if (selectedTagFilters.length > 0) {
+        const hasMatchingTag = selectedTagFilters.some((selTag) =>
+          rTags.some((t) => t.toLowerCase() === selTag.toLowerCase())
+        );
+        if (!hasMatchingTag) {
+          return false;
+        }
+      }
+      // Real-time search query matching Name, Date, Tags, Number, App, Transcript
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
+        const rawQ = searchQuery.toLowerCase().trim();
+        const q = rawQ.startsWith('#') ? rawQ.slice(1) : rawQ;
         const matchesName = r.callerName.toLowerCase().includes(q);
         const matchesNumber = r.callerNumber.toLowerCase().includes(q);
+        const matchesDate = (r.timestamp || '').toLowerCase().includes(rawQ) || (r.timestamp || '').toLowerCase().includes(q);
+        const matchesTags = rTags.some((t) => t.toLowerCase().includes(q));
         const matchesApp = r.appType.toLowerCase().includes(q);
         const matchesId = r.id.toLowerCase().includes(q);
         const matchesRegion =
@@ -98,13 +207,13 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
         const matchesTranscript = r.transcript?.some(
           (t) => t.text.toLowerCase().includes(q) || t.speaker.toLowerCase().includes(q)
         );
-        if (!matchesName && !matchesNumber && !matchesApp && !matchesId && !matchesRegion && !matchesTranscript) {
+        if (!matchesName && !matchesNumber && !matchesDate && !matchesTags && !matchesApp && !matchesId && !matchesRegion && !matchesTranscript) {
           return false;
         }
       }
       return true;
     });
-  }, [records, searchQuery, selectedAppFilter, selectedFormatFilter]);
+  }, [records, searchQuery, selectedAppFilter, selectedFormatFilter, selectedTagFilters, selectedDateFilter, localTagsMap]);
 
   const activeRecord =
     filteredRecords.find((r) => r.id === selectedRecordId) ||
@@ -153,38 +262,102 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
     audioEngine.setChannelMode(mode);
   };
 
-  // Export Individual Recording as WAV
-  const handleExportIndividualWav = () => {
+  // Tagging Operations for Active Record
+  const handleToggleTagOnActive = (tag: string) => {
     if (!activeRecord) return;
-    const pcm = generateSynthesizedPcm(
-      activeRecord.durationSeconds,
-      channelMode,
-      activeRecord.complianceMode === '1400hz'
-    );
-    const wavBlob = encodePcmToWav(pcm);
-    const sanitizedName = activeRecord.callerName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    triggerFileDownload(wavBlob, `${activeRecord.id}_${sanitizedName}_${channelMode}.wav`);
+    const currentTags = getRecordTags(activeRecord);
+    const newTags = currentTags.includes(tag)
+      ? currentTags.filter((t) => t !== tag)
+      : [...currentTags, tag];
+
+    setLocalTagsMap((prev) => ({ ...prev, [activeRecord.id]: newTags }));
+    onUpdateRecordTags?.(activeRecord.id, newTags);
   };
 
-  // Export Individual Recording as MP3
-  const handleExportIndividualMp3 = () => {
+  const handleAddCustomTagOnActive = () => {
     if (!activeRecord) return;
-    const pcm = generateSynthesizedPcm(
-      activeRecord.durationSeconds,
-      channelMode,
-      activeRecord.complianceMode === '1400hz'
-    );
-    const mp3Blob = encodePcmToMp3(pcm, {
-      title: `${activeRecord.callerName} (${activeRecord.appType})`,
-      artist: 'KBT_CallRecorder Web Audio Matrix',
-      album: 'Dual-Party Legal Compliance Vault',
-      comment: `SHA256: ${activeRecord.sha256Checksum}`,
-      geolocation: activeRecord.geolocation
-        ? `${activeRecord.geolocation.latitude}, ${activeRecord.geolocation.longitude}`
-        : undefined,
-    });
-    const sanitizedName = activeRecord.callerName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    triggerFileDownload(mp3Blob, `${activeRecord.id}_${sanitizedName}_${channelMode}.mp3`);
+    const trimmed = customTagInput.trim();
+    if (!trimmed) return;
+    const currentTags = getRecordTags(activeRecord);
+    if (currentTags.some((t) => t.toLowerCase() === trimmed.toLowerCase())) {
+      setCustomTagInput('');
+      return;
+    }
+    const newTags = [...currentTags, trimmed];
+    setLocalTagsMap((prev) => ({ ...prev, [activeRecord.id]: newTags }));
+    onUpdateRecordTags?.(activeRecord.id, newTags);
+    setCustomTagInput('');
+  };
+
+  const handleRemoveTagOnActive = (tagToRemove: string) => {
+    if (!activeRecord) return;
+    const currentTags = getRecordTags(activeRecord);
+    const newTags = currentTags.filter((t) => t !== tagToRemove);
+    setLocalTagsMap((prev) => ({ ...prev, [activeRecord.id]: newTags }));
+    onUpdateRecordTags?.(activeRecord.id, newTags);
+  };
+
+  // Generalized Individual Export Handler (Supports WAV & MP3)
+  const handleExportRecord = (targetRecord: CallRecordItem, format: 'wav' | 'mp3') => {
+    if (!targetRecord) return;
+    const targetKey = `${targetRecord.id}-${format}`;
+    setDownloadingTarget(targetKey);
+
+    try {
+      const pcm = generateSynthesizedPcm(
+        targetRecord.durationSeconds,
+        channelMode,
+        targetRecord.complianceMode === '1400hz'
+      );
+      const sanitizedName = (targetRecord.callerName || 'Call').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const filename = `${targetRecord.id}_${sanitizedName}_${channelMode}.${format}`;
+
+      if (format === 'wav') {
+        const wavBlob = encodePcmToWav(pcm);
+        triggerFileDownload(wavBlob, filename);
+        const sizeMb = (wavBlob.size / (1024 * 1024)).toFixed(2);
+        setDownloadToast({
+          id: targetRecord.id,
+          filename,
+          format: 'WAV',
+          callerName: targetRecord.callerName,
+          sizeEstimate: `${sizeMb} MB`,
+        });
+      } else {
+        const mp3Blob = encodePcmToMp3(pcm, {
+          title: `${targetRecord.callerName} (${targetRecord.appType})`,
+          artist: 'KBT_CallRecorder Web Audio Matrix',
+          album: 'Dual-Party Legal Compliance Vault',
+          comment: `SHA256: ${targetRecord.sha256Checksum}`,
+          geolocation: targetRecord.geolocation
+            ? `${targetRecord.geolocation.latitude}, ${targetRecord.geolocation.longitude}`
+            : undefined,
+        });
+        triggerFileDownload(mp3Blob, filename);
+        const sizeKb = Math.round(mp3Blob.size / 1024);
+        setDownloadToast({
+          id: targetRecord.id,
+          filename,
+          format: 'MP3',
+          callerName: targetRecord.callerName,
+          sizeEstimate: `${sizeKb} KB`,
+        });
+      }
+    } catch (err: any) {
+      console.error('Failed to export recording:', err);
+    } finally {
+      setTimeout(() => setDownloadingTarget(null), 500);
+      setTimeout(() => setDownloadToast(null), 5000);
+    }
+  };
+
+  // Backwards-compatible convenience wrappers for active record
+  const handleExportIndividualWav = () => {
+    if (activeRecord) handleExportRecord(activeRecord, 'wav');
+  };
+
+  const handleExportIndividualMp3 = () => {
+    if (activeRecord) handleExportRecord(activeRecord, 'mp3');
   };
 
   // Export JSON Compliance Certificate
@@ -229,6 +402,86 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
       setSelectedRecordIds(new Set());
     } else {
       setSelectedRecordIds(new Set(filteredRecords.map((r) => r.id)));
+    }
+  };
+
+  // Bulk and Single Deletion Initiators
+  const handleInitiateBulkDelete = () => {
+    const selected = filteredRecords.filter((r) => selectedRecordIds.has(r.id));
+    if (selected.length === 0) return;
+    setRecordsToDelete(selected);
+    setShowDeleteConfirm(true);
+  };
+
+  const handleInitiateSingleDelete = (rec: CallRecordItem, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setRecordsToDelete([rec]);
+    setShowDeleteConfirm(true);
+  };
+
+  // Concurrently execute deletion from local state and Cloud Firestore
+  const handleExecuteDelete = async () => {
+    if (recordsToDelete.length === 0) return;
+    const idsToDelete = recordsToDelete.map((r) => r.id);
+    const count = idsToDelete.length;
+    const callerNames = recordsToDelete.map((r) => r.callerName);
+
+    setIsDeletingBatch(true);
+    try {
+      // 1. Invoke onDeleteRecords callback (which handles local React state, offline cache, and Firestore)
+      if (onDeleteRecords) {
+        await onDeleteRecords(idsToDelete);
+      } else {
+        // Direct fallback: concurrently remove from Firestore if authenticated
+        const currentUser = auth.currentUser;
+        if (currentUser) {
+          const deletePromises = idsToDelete.map(async (id) => {
+            const recordPath = `users/${currentUser.uid}/records/${id}`;
+            try {
+              await deleteDoc(doc(db, 'users', currentUser.uid, 'records', id));
+              return { id, success: true };
+            } catch (err) {
+              handleFirestoreError(err, OperationType.DELETE, recordPath);
+              return { id, success: false, err };
+            }
+          });
+          await Promise.allSettled(deletePromises);
+        }
+      }
+
+      // 2. Clear deleted IDs from the selection set
+      setSelectedRecordIds((prev) => {
+        const next = new Set(prev);
+        idsToDelete.forEach((id) => next.delete(id));
+        return next;
+      });
+
+      // 3. Advance active record if current selected was deleted
+      const remaining = records.filter((r) => !idsToDelete.includes(r.id));
+      if (idsToDelete.includes(selectedRecordId)) {
+        if (remaining.length > 0) {
+          setSelectedRecordId(remaining[0].id);
+        } else {
+          setSelectedRecordId('');
+        }
+        setIsPlaying(false);
+        audioEngine.stopCallSimulation();
+      }
+
+      // 4. Show success toast notification
+      setDeleteSuccessToast({
+        count,
+        names: callerNames.slice(0, 3),
+        timestamp: Date.now()
+      });
+      setTimeout(() => setDeleteSuccessToast(null), 5000);
+    } catch (err: any) {
+      console.error('Failed to delete recordings:', err);
+      alert('Failed to delete recordings: ' + (err.message || 'Unknown error'));
+    } finally {
+      setIsDeletingBatch(false);
+      setShowDeleteConfirm(false);
+      setRecordsToDelete([]);
     }
   };
 
@@ -323,40 +576,209 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
       {/* 🔍 REAL-TIME SEARCH & VAULT FILTER BAR */}
       <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-4">
         {/* Top Search Input Row */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[260px]">
-            <Search className="w-4 h-4 text-purple-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search recordings by caller name, number, app, or GPS region..."
-              className="w-full pl-9 pr-9 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500/50 transition-all font-sans"
-            />
-            {searchQuery && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[280px]">
+              <Search className="w-4 h-4 text-purple-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search recordings by caller name, date, or tags (e.g. Elena, Today, Oct 14, #Work, Urgent)..."
+                className="w-full pl-9 pr-9 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500/50 transition-all font-sans"
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
+                  title="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {cloudSyncEnabled !== undefined && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-all active:scale-95 ${
+                    cloudSyncEnabled
+                      ? 'bg-purple-950/40 text-purple-200 border-purple-500/30 hover:bg-purple-900/40'
+                      : 'bg-amber-950/50 text-amber-300 border-amber-500/40 hover:bg-amber-900/50 shadow-sm shadow-amber-950/20'
+                  }`}
+                  title="Configure Cloud Sync & Data Saver settings in system settings"
+                >
+                  {cloudSyncEnabled ? (
+                    <>
+                      <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="hidden sm:inline">Cloud Sync: Real-Time</span>
+                      <span className="sm:hidden">Sync On</span>
+                    </>
+                  ) : (
+                    <>
+                      <CloudOff className="w-3.5 h-3.5 text-amber-400" />
+                      <span className="hidden sm:inline">Data Saver (Offline)</span>
+                      <span className="sm:hidden">Sync Paused</span>
+                    </>
+                  )}
+                </button>
+              )}
+
               <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
-                title="Clear search"
+                type="button"
+                onClick={() => {
+                  setIsComparing(!isComparing);
+                  if (isPlaying) {
+                    setIsPlaying(false);
+                    audioEngine.stopCallSimulation();
+                  }
+                }}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all active:scale-95 ${
+                  isComparing
+                    ? 'bg-purple-600 text-white border-purple-500 shadow-md shadow-purple-600/30 ring-1 ring-purple-400'
+                    : 'bg-slate-950/60 text-slate-300 border-slate-800 hover:bg-slate-800 hover:text-white'
+                }`}
+                title="Select two recordings to play side-by-side or overlay their waveforms"
               >
-                <X className="w-3.5 h-3.5" />
+                <GitCompare className="w-3.5 h-3.5 text-purple-400" />
+                <span>Compare A/B</span>
+                {isComparing ? (
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                ) : (
+                  <span className="px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 text-[10px] font-mono">
+                    Overlay
+                  </span>
+                )}
               </button>
-            )}
+
+              <button
+                onClick={() => setShowStorageAnalytics(!showStorageAnalytics)}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors ${
+                  showStorageAnalytics
+                    ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                    : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:bg-slate-800'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>Storage Metrics</span>
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setShowStorageAnalytics(!showStorageAnalytics)}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors ${
-                showStorageAnalytics
-                  ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
-                  : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:bg-slate-800'
-              }`}
-            >
-              <BarChart3 className="w-3.5 h-3.5" />
-              <span>Storage Metrics</span>
-            </button>
+          {/* Quick Search Suggestion Pills */}
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+            <span className="font-mono text-slate-500">Quick suggestions:</span>
+            {[
+              { label: 'Elena Rostova', type: 'name' },
+              { label: 'Dr. Marcus Vance', type: 'name' },
+              { label: 'Today', type: 'date' },
+              { label: 'Yesterday', type: 'date' },
+              { label: '#Work', type: 'tag' },
+              { label: '#Urgent', type: 'tag' },
+              { label: '#Legal', type: 'tag' }
+            ].map((s) => (
+              <button
+                key={s.label}
+                onClick={() => setSearchQuery(s.label.replace(/^#/, ''))}
+                className="px-2 py-0.5 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800/80 text-slate-400 hover:text-purple-300 transition-colors font-mono text-[10px]"
+              >
+                {s.label}
+              </button>
+            ))}
           </div>
+        </div>
+
+        {/* 📅 Date-Based Filter Strip */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/60 text-xs">
+          <span className="text-slate-400 text-[11px] font-mono mr-1 flex items-center gap-1">
+            <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Date:</span>
+          </span>
+          {[
+            { id: 'all', label: 'All Dates', count: records.length },
+            { id: 'today', label: 'Today', count: records.filter((r) => (r.timestamp || '').toLowerCase().includes('today')).length },
+            { id: 'yesterday', label: 'Yesterday', count: records.filter((r) => (r.timestamp || '').toLowerCase().includes('yesterday')).length },
+            { id: 'older', label: 'Older / Archived', count: records.filter((r) => !(r.timestamp || '').toLowerCase().includes('today') && !(r.timestamp || '').toLowerCase().includes('yesterday')).length },
+          ].map((d) => {
+            const isSel = selectedDateFilter === d.id;
+            return (
+              <button
+                key={d.id}
+                onClick={() => setSelectedDateFilter(d.id as any)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 border ${
+                  isSel
+                    ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm shadow-emerald-600/30 font-bold'
+                    : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-slate-200'
+                }`}
+              >
+                <span>{d.label}</span>
+                <span className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono ${
+                  isSel ? 'bg-black/30 text-emerald-200' : 'bg-slate-800 text-slate-500'
+                }`}>
+                  {d.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 🏷️ Tag-Based Filter Strip (Multi-Select) */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800/60 text-xs">
+          <div className="flex items-center gap-1 text-slate-400 text-[11px] font-mono mr-1">
+            <Tag className="w-3.5 h-3.5 text-purple-400" />
+            <span>Tags:</span>
+          </div>
+
+          {/* All Tags Reset button */}
+          <button
+            onClick={() => setSelectedTagFilters([])}
+            className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1 border ${
+              selectedTagFilters.length === 0
+                ? 'bg-purple-600 text-white border-purple-500 shadow-sm shadow-purple-600/30 font-bold'
+                : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-slate-200'
+            }`}
+          >
+            <span>All Tags</span>
+            <span className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono ${
+              selectedTagFilters.length === 0 ? 'bg-black/30' : 'bg-slate-800 text-slate-500'
+            }`}>
+              {records.length}
+            </span>
+          </button>
+
+          {/* Individual Tag Multi-Select Buttons */}
+          {allAvailableTags.map((tag) => {
+            const isSel = selectedTagFilters.includes(tag);
+            const tagCount = records.filter((r) => getRecordTags(r).some((t) => t.toLowerCase() === tag.toLowerCase())).length;
+            const style = getTagBadgeStyle(tag);
+            return (
+              <button
+                key={tag}
+                onClick={() => {
+                  setSelectedTagFilters((prev) =>
+                    prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+                  );
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 border active:scale-95 ${
+                  isSel
+                    ? `${style.bg} ${style.text} ${style.border} ring-1 ring-purple-500 shadow-sm shadow-purple-500/20 font-bold`
+                    : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-slate-200'
+                }`}
+                title={`Toggle tag filter for ${tag}`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${style.dot}`} />
+                <span>{tag}</span>
+                <span className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono ${
+                  isSel ? 'bg-black/30 text-white' : 'bg-slate-800 text-slate-500'
+                }`}>
+                  {tagCount}
+                </span>
+                {isSel && <Check className="w-3 h-3 ml-0.5 text-purple-300" />}
+              </button>
+            );
+          })}
         </div>
 
         {/* Quick Filter Chips (Platform & Format) */}
@@ -426,24 +848,53 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
           </div>
         </div>
 
-        {/* Results Counter & Active Filter Reset */}
-        {(searchQuery || selectedAppFilter !== 'all' || selectedFormatFilter !== 'all') && (
-          <div className="flex items-center justify-between text-xs text-slate-400 bg-slate-950/40 px-3 py-1.5 rounded-xl border border-slate-800/80">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+        {/* Results Counter & Active Filter Status Bar */}
+        {(searchQuery || selectedAppFilter !== 'all' || selectedFormatFilter !== 'all' || selectedTagFilters.length > 0 || selectedDateFilter !== 'all') && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 bg-slate-950/60 p-2.5 rounded-xl border border-slate-800/90 animate-fadeIn">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               <span>
-                Showing <strong className="text-white">{filteredRecords.length}</strong> of{' '}
-                <strong className="text-white">{records.length}</strong> recordings
-                {searchQuery ? ` matching "${searchQuery}"` : ''}
+                Found <strong className="text-white font-mono">{filteredRecords.length}</strong> of{' '}
+                <strong className="text-white font-mono">{records.length}</strong> calls
               </span>
+
+              {/* Active Filter Chips */}
+              {searchQuery && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-950 text-purple-300 border border-purple-500/40 text-[11px]">
+                  <span>query: &quot;{searchQuery}&quot;</span>
+                  <button onClick={() => setSearchQuery('')} className="hover:text-white">×</button>
+                </span>
+              )}
+
+              {selectedDateFilter !== 'all' && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-950 text-emerald-300 border border-emerald-500/40 text-[11px]">
+                  <span>date: {selectedDateFilter}</span>
+                  <button onClick={() => setSelectedDateFilter('all')} className="hover:text-white">×</button>
+                </span>
+              )}
+
+              {selectedTagFilters.map((t) => (
+                <span key={t} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-200 border border-purple-500/40 text-[11px]">
+                  <span>#{t}</span>
+                  <button
+                    onClick={() => setSelectedTagFilters((prev) => prev.filter((item) => item !== t))}
+                    className="hover:text-white"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
             </div>
+
             <button
               onClick={() => {
                 setSearchQuery('');
                 setSelectedAppFilter('all');
                 setSelectedFormatFilter('all');
+                setSelectedTagFilters([]);
+                setSelectedDateFilter('all');
               }}
-              className="text-purple-400 hover:text-purple-300 font-semibold underline text-xs ml-3"
+              className="text-purple-400 hover:text-purple-300 font-bold underline text-xs ml-auto transition-colors"
             >
               Reset all filters
             </button>
@@ -482,8 +933,35 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
           </div>
         </div>
 
-        {/* Action Buttons for Bulk ZIP Export */}
+        {/* Action Buttons for Bulk Deletion, ZIP Export & Layout Switching */}
         <div className="flex flex-wrap items-center gap-2">
+          {/* 🗑️ Delete Selected Action Button */}
+          <button
+            type="button"
+            onClick={handleInitiateBulkDelete}
+            disabled={selectedRecordIds.size === 0 || isDeletingBatch}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:hover:bg-rose-600 text-white text-xs font-bold shadow-md shadow-rose-600/30 transition-all active:scale-95"
+            title={
+              selectedRecordIds.size > 0
+                ? `Delete ${selectedRecordIds.size} selected call recording(s) concurrently from local state and Cloud Firestore`
+                : 'Select one or more recordings with checkboxes to enable bulk deletion'
+            }
+          >
+            {isDeletingBatch ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="w-3.5 h-3.5" />
+            )}
+            <span>Delete Selected</span>
+            {selectedRecordIds.size > 0 && (
+              <span className="px-1.5 py-0.2 rounded bg-black/30 text-rose-100 font-mono text-[10px]">
+                {selectedRecordIds.size}
+              </span>
+            )}
+          </button>
+
+          <div className="h-5 w-px bg-slate-700/60 hidden sm:block mx-0.5" />
+
           <button
             onClick={() => handleBatchExportZip('wav')}
             disabled={isExportingBatch || filteredRecords.length === 0}
@@ -511,8 +989,40 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
             title="Download complete archive containing both WAV & MP3 formats, audit certificates, and BATCH_EXPORT_MANIFEST.json"
           >
             {isExportingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderArchive className="w-3.5 h-3.5" />}
-            <span>Full Bundle (ZIP + Audit)</span>
+            <span>Full Bundle</span>
           </button>
+
+          <div className="h-5 w-px bg-slate-700/60 hidden sm:block mx-0.5" />
+
+          {/* View Mode Toggle: Table View vs Chips Strip */}
+          <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
+            <button
+              type="button"
+              onClick={() => setVaultViewMode('table')}
+              className={`p-1.5 rounded-lg flex items-center gap-1 transition-all ${
+                vaultViewMode === 'table'
+                  ? 'bg-purple-600 text-white font-bold'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+              title="Vault Table View (Full list with selection checkboxes & metadata)"
+            >
+              <Table className="w-3.5 h-3.5" />
+              <span className="hidden md:inline text-[11px]">Table</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setVaultViewMode('chips')}
+              className={`p-1.5 rounded-lg flex items-center gap-1 transition-all ${
+                vaultViewMode === 'chips'
+                  ? 'bg-purple-600 text-white font-bold'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+              title="Chips Strip View (Compact horizontal selector)"
+            >
+              <LayoutList className="w-3.5 h-3.5" />
+              <span className="hidden md:inline text-[11px]">Chips</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -635,14 +1145,214 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
               setSearchQuery('');
               setSelectedAppFilter('all');
               setSelectedFormatFilter('all');
+              setSelectedTagFilters([]);
+              setSelectedDateFilter('all');
             }}
             className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-colors inline-block"
           >
             Clear Search & Filters
           </button>
         </div>
+      ) : vaultViewMode === 'table' ? (
+        /* 📋 Vault Records Table View with explicit bulk selection checkboxes */
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl animate-fadeIn">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-950/90 border-b border-slate-800 text-slate-400 font-mono text-[11px] uppercase tracking-wider">
+                <tr>
+                  <th className="p-3.5 w-12 text-center">
+                    <button
+                      type="button"
+                      onClick={handleSelectAll}
+                      className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+                      title={selectedRecordIds.size === filteredRecords.length ? 'Deselect all' : 'Select all filtered'}
+                    >
+                      {selectedRecordIds.size === filteredRecords.length && filteredRecords.length > 0 ? (
+                        <CheckSquare className="w-4 h-4 text-purple-400 fill-purple-950" />
+                      ) : (
+                        <Square className="w-4 h-4 text-slate-500" />
+                      )}
+                    </button>
+                  </th>
+                  <th className="p-3.5">Platform & Caller</th>
+                  <th className="p-3.5">Date & Time</th>
+                  <th className="p-3.5">Duration</th>
+                  <th className="p-3.5">Format & Security</th>
+                  <th className="p-3.5">Tags</th>
+                  <th className="p-3.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 font-sans">
+                {filteredRecords.map((rec) => {
+                  const isSelected = selectedRecordIds.has(rec.id);
+                  const isCurrent = activeRecord?.id === rec.id;
+                  const tags = getRecordTags(rec);
+                  return (
+                    <tr
+                      key={rec.id}
+                      onClick={() => {
+                        setSelectedRecordId(rec.id);
+                        setIsPlaying(false);
+                        setPlaybackProgress(0);
+                      }}
+                      className={`cursor-pointer transition-colors ${
+                        isCurrent
+                          ? 'bg-purple-950/40 hover:bg-purple-950/60'
+                          : isSelected
+                          ? 'bg-purple-950/20 hover:bg-slate-850'
+                          : 'hover:bg-slate-850/60'
+                      }`}
+                    >
+                      {/* Checkbox cell */}
+                      <td className="p-3.5 text-center" onClick={(e) => toggleSelectRecord(rec.id, e)}>
+                        <div
+                          className="inline-flex p-1 rounded hover:bg-slate-800/80 cursor-pointer transition-all hover:scale-110"
+                          title={isSelected ? `Deselect ${rec.callerName}` : `Select ${rec.callerName} for bulk actions`}
+                        >
+                          {isSelected ? (
+                            <CheckSquare className="w-4 h-4 text-purple-400 fill-purple-950" />
+                          ) : (
+                            <Square className="w-4 h-4 text-slate-500" />
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Platform & Caller */}
+                      <td className="p-3.5">
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center shrink-0">
+                            {renderAppTypeIcon(rec.appType, 'w-4 h-4')}
+                          </span>
+                          <div>
+                            <div className="font-bold text-white flex items-center gap-2">
+                              <span>{rec.callerName}</span>
+                              {isCurrent && (
+                                <span className="px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 text-[10px] font-mono font-bold">
+                                  ACTIVE
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400 font-mono">
+                              {rec.callerNumber} • <span className="capitalize">{rec.appType}</span>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Date & Time */}
+                      <td className="p-3.5 text-slate-300 font-mono text-[11px]">
+                        {rec.timestamp}
+                      </td>
+
+                      {/* Duration */}
+                      <td className="p-3.5 font-mono text-slate-300">
+                        <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[11px]">
+                          {formatDuration(rec.durationSeconds)}
+                        </span>
+                      </td>
+
+                      {/* Format & Encryption */}
+                      <td className="p-3.5">
+                        <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 uppercase">
+                            {rec.audioFormat || (rec.id.startsWith('RF2') ? 'wav' : 'opus')}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                            {rec.encryptionStatus === 'zkp_vault' ? 'ZKP Vault' : 'AES-256'}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Tags */}
+                      <td className="p-3.5">
+                        <div className="flex flex-wrap gap-1 max-w-[200px]">
+                          {tags.slice(0, 3).map((t) => {
+                            const st = getTagBadgeStyle(t);
+                            return (
+                              <span
+                                key={t}
+                                className={`px-1.5 py-0.2 rounded text-[10px] font-bold border ${st.bg} ${st.text} ${st.border}`}
+                              >
+                                #{t}
+                              </span>
+                            );
+                          })}
+                          {tags.length > 3 && (
+                            <span className="text-[10px] text-slate-500 font-mono">+{tags.length - 3}</span>
+                          )}
+                          {tags.length === 0 && (
+                            <span className="text-slate-600 italic text-[11px]">None</span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Actions */}
+                      <td className="p-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-1.5">
+                          {/* Load into Matrix Player */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedRecordId(rec.id);
+                              setIsPlaying(false);
+                              setPlaybackProgress(0);
+                            }}
+                            className={`p-1.5 rounded-lg border text-xs transition-colors ${
+                              isCurrent
+                                ? 'bg-purple-600 text-white border-purple-500'
+                                : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
+                            }`}
+                            title="Load in waveform player"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          </button>
+
+                          {/* WAV Export */}
+                          <button
+                            type="button"
+                            onClick={() => handleExportRecord(rec, 'wav')}
+                            disabled={downloadingTarget === `${rec.id}-wav`}
+                            className="p-1.5 rounded-lg bg-slate-950 hover:bg-purple-950/60 text-purple-300 border border-slate-800 hover:border-purple-500/40 transition-colors"
+                            title="Download WAV file"
+                          >
+                            {downloadingTarget === `${rec.id}-wav` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-purple-300" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+
+                          {/* Compare Button */}
+                          <button
+                            type="button"
+                            onClick={() => handleStartCompareWith(rec.id)}
+                            className="p-1.5 rounded-lg bg-slate-950 hover:bg-purple-950/60 text-purple-300 border border-slate-800 hover:border-purple-500/40 transition-colors"
+                            title="Compare in A/B matrix"
+                          >
+                            <GitCompare className="w-3.5 h-3.5" />
+                          </button>
+
+                          {/* Delete Item Button */}
+                          <button
+                            type="button"
+                            onClick={(e) => handleInitiateSingleDelete(rec, e)}
+                            className="p-1.5 rounded-lg bg-slate-950 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-800 hover:border-rose-500/40 transition-colors"
+                            title={`Delete ${rec.callerName} from local state & Firestore`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ) : (
-        <div className="flex items-center gap-2 overflow-x-auto pb-2">
+        /* 🗂️ Chips Strip View */
+        <div className="flex items-center gap-2 overflow-x-auto pb-2 animate-fadeIn">
           {filteredRecords.map((rec) => {
             const isSelected = selectedRecordIds.has(rec.id);
             const isCurrent = activeRecord?.id === rec.id;
@@ -663,7 +1373,7 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
                 <div
                   onClick={(e) => toggleSelectRecord(rec.id, e)}
                   className="hover:scale-110 transition-transform p-0.5"
-                  title="Toggle select for batch export"
+                  title="Toggle select for bulk export or deletion"
                 >
                   {isSelected ? (
                     <CheckSquare className="w-4 h-4 text-purple-200 fill-purple-700" />
@@ -676,17 +1386,127 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
                 </span>
                 <span className="capitalize">{rec.appType}</span>
                 <span className="opacity-75 font-mono">({rec.callerName.split(' ')[0]})</span>
+
+                {/* Mini Tag Badges */}
+                {getRecordTags(rec).length > 0 && (
+                  <div className="flex items-center gap-1">
+                    {getRecordTags(rec).slice(0, 2).map((t) => {
+                      const st = getTagBadgeStyle(t);
+                      return (
+                        <span key={t} className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${st.bg} ${st.text} ${st.border}`}>
+                          #{t}
+                        </span>
+                      );
+                    })}
+                    {getRecordTags(rec).length > 2 && (
+                      <span className="text-[9px] text-slate-400 font-mono">+{getRecordTags(rec).length - 2}</span>
+                    )}
+                  </div>
+                )}
+
                 <span className="px-1.5 py-0.2 rounded bg-black/30 text-[10px] font-mono">
                   {formatDuration(rec.durationSeconds)}
                 </span>
+
+                {/* Direct Export & Delete Buttons per recording */}
+                <div
+                  className="flex items-center gap-1 ml-1.5 pl-1.5 border-l border-white/20"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleExportRecord(rec, 'wav');
+                    }}
+                    disabled={downloadingTarget === `${rec.id}-wav`}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold transition-all flex items-center gap-1 border active:scale-95 ${
+                      downloadingTarget === `${rec.id}-wav`
+                        ? 'bg-purple-900/80 text-purple-200 border-purple-400'
+                        : isCurrent
+                        ? 'bg-black/40 hover:bg-black/60 text-purple-100 border-purple-400/50 hover:text-white'
+                        : 'bg-slate-950/80 hover:bg-slate-800 text-purple-300 border-slate-700/80 hover:text-white'
+                    }`}
+                    title={`Export ${rec.callerName} as 16-bit WAV file`}
+                  >
+                    {downloadingTarget === `${rec.id}-wav` ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin text-purple-300" />
+                    ) : (
+                      <Download className="w-2.5 h-2.5" />
+                    )}
+                    <span>.WAV</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleExportRecord(rec, 'mp3');
+                    }}
+                    disabled={downloadingTarget === `${rec.id}-mp3`}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold transition-all flex items-center gap-1 border active:scale-95 ${
+                      downloadingTarget === `${rec.id}-mp3`
+                        ? 'bg-indigo-900/80 text-indigo-200 border-indigo-400'
+                        : isCurrent
+                        ? 'bg-black/40 hover:bg-black/60 text-indigo-100 border-indigo-400/50 hover:text-white'
+                        : 'bg-slate-950/80 hover:bg-slate-800 text-indigo-300 border-slate-700/80 hover:text-white'
+                    }`}
+                    title={`Export ${rec.callerName} as MP3 file with ID3 tags`}
+                  >
+                    {downloadingTarget === `${rec.id}-mp3` ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin text-indigo-300" />
+                    ) : (
+                      <Download className="w-2.5 h-2.5" />
+                    )}
+                    <span>.MP3</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleStartCompareWith(rec.id);
+                    }}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold transition-all flex items-center gap-1 border active:scale-95 ${
+                      isComparing && (compareTrackBId === rec.id || selectedRecordId === rec.id)
+                        ? 'bg-purple-600 text-white border-purple-400'
+                        : isCurrent
+                        ? 'bg-black/40 hover:bg-black/60 text-purple-200 border-purple-400/50 hover:text-white'
+                        : 'bg-slate-950/80 hover:bg-slate-800 text-purple-300 border-slate-700/80 hover:text-white'
+                    }`}
+                    title={`Compare ${rec.callerName} against active recording in A/B matrix`}
+                  >
+                    <GitCompare className="w-2.5 h-2.5" />
+                    <span>Compare</span>
+                  </button>
+
+                  {/* Single Delete Button */}
+                  <button
+                    type="button"
+                    onClick={(e) => handleInitiateSingleDelete(rec, e)}
+                    className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 transition-colors"
+                    title={`Delete ${rec.callerName} from local state and Cloud Firestore`}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
             );
           })}
         </div>
       )}
 
-      {/* Main Review Deck */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {/* Comparative Matrix Deck OR Main Single-Record Review Deck */}
+      {isComparing ? (
+        <AudioComparisonMatrix
+          records={filteredRecords.length >= 2 ? filteredRecords : records}
+          initialRecordAId={activeRecord?.id}
+          initialRecordBId={compareTrackBId}
+          onClose={() => setIsComparing(false)}
+        />
+      ) : (
+        /* Main Review Deck */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Playback & Waveform Deck (7 cols) */}
         <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -698,31 +1518,74 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
               <p className="text-xs text-slate-400 font-mono">
                 {activeRecord.callerNumber} • {activeRecord.timestamp}
               </p>
+
+              {/* Active Record Tag Badges */}
+              <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                {getRecordTags(activeRecord).map((tag) => {
+                  const st = getTagBadgeStyle(tag);
+                  return (
+                    <span
+                      key={tag}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-bold border transition-all ${st.bg} ${st.text} ${st.border}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
+                      <span>{tag}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveTagOnActive(tag)}
+                        className="ml-1 hover:text-white opacity-60 hover:opacity-100 font-mono"
+                        title={`Remove tag ${tag}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  );
+                })}
+                {getRecordTags(activeRecord).length === 0 && (
+                  <span className="text-xs text-slate-500 italic">No tags assigned</span>
+                )}
+              </div>
             </div>
 
             {/* Individual Export Actions (Web Audio API) */}
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={handleExportIndividualWav}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 text-xs font-bold border border-purple-500/40 transition-colors"
-                title="Export audio buffer as 16-bit PCM WAV"
+                onClick={() => handleExportRecord(activeRecord, 'wav')}
+                disabled={downloadingTarget === `${activeRecord.id}-wav`}
+                className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-60 text-white text-xs font-bold border border-purple-500 shadow-md shadow-purple-600/30 transition-all active:scale-95"
+                title="Download full recording as 16-bit uncompressed PCM .wav file"
               >
-                <Download className="w-3.5 h-3.5 text-purple-400" />
-                <span>Export WAV</span>
+                {downloadingTarget === `${activeRecord.id}-wav` ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-purple-200" />
+                ) : (
+                  <Download className="w-4 h-4 text-purple-200" />
+                )}
+                <span>Download .WAV</span>
+                <span className="text-[10px] bg-purple-900/60 px-1.5 py-0.5 rounded font-mono font-normal">
+                  ~{((activeRecord.durationSeconds * 44100 * 2 * 2) / (1024 * 1024)).toFixed(1)}MB
+                </span>
               </button>
 
               <button
-                onClick={handleExportIndividualMp3}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 text-xs font-bold border border-indigo-500/40 transition-colors"
-                title="Export audio buffer as MP3 with ID3 & Geolocation tags"
+                onClick={() => handleExportRecord(activeRecord, 'mp3')}
+                disabled={downloadingTarget === `${activeRecord.id}-mp3`}
+                className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-bold border border-indigo-500 shadow-md shadow-indigo-600/30 transition-all active:scale-95"
+                title="Download full recording as compressed .mp3 with embedded ID3 metadata"
               >
-                <Download className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Export MP3</span>
+                {downloadingTarget === `${activeRecord.id}-mp3` ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-indigo-200" />
+                ) : (
+                  <Download className="w-4 h-4 text-indigo-200" />
+                )}
+                <span>Download .MP3</span>
+                <span className="text-[10px] bg-indigo-900/60 px-1.5 py-0.5 rounded font-mono font-normal">
+                  ~{Math.round((activeRecord.durationSeconds * 16) / 1024 * 10) / 10}MB
+                </span>
               </button>
 
               <button
                 onClick={handleExportCertificate}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition-colors"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition-colors"
                 title="Export legal compliance certificate"
               >
                 <FileCheck className="w-3.5 h-3.5 text-emerald-400" />
@@ -856,10 +1719,173 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
               ))}
             </div>
           </div>
+
+          {/* Individual Export Hub Panel */}
+          <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FileAudio className="w-4 h-4 text-purple-400" />
+                <span className="font-semibold text-white text-xs">
+                  Download Individual Call Recording
+                </span>
+              </div>
+              <span className="text-[10px] text-slate-400 font-mono">
+                Current Channel Mix: <strong className="text-purple-300 uppercase">{channelMode}</strong>
+              </span>
+            </div>
+
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Export this specific recording directly in high-fidelity 16-bit uncompressed WAV or compressed MP3 format with embedded ID3 caller metadata & GPS verification stamp.
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              {/* WAV Export Button Card */}
+              <button
+                type="button"
+                onClick={() => handleExportRecord(activeRecord, 'wav')}
+                disabled={downloadingTarget === `${activeRecord.id}-wav`}
+                className="p-3.5 rounded-xl bg-slate-900/90 hover:bg-slate-850 border border-purple-500/30 hover:border-purple-500/80 transition-all text-left group flex items-start gap-3 active:scale-[0.98] shadow-sm hover:shadow-purple-500/10"
+              >
+                <div className="w-9 h-9 rounded-xl bg-purple-500/20 text-purple-300 flex items-center justify-center shrink-0 group-hover:bg-purple-600 group-hover:text-white transition-colors">
+                  {downloadingTarget === `${activeRecord.id}-wav` ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-purple-300" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-white group-hover:text-purple-300">
+                      Download .WAV
+                    </span>
+                    <span className="px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 text-[10px] font-mono font-bold">
+                      PCM 16-bit
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-300 font-mono mt-0.5">
+                    Linear PCM • ~{((activeRecord.durationSeconds * 44100 * 2 * 2) / (1024 * 1024)).toFixed(1)} MB
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-1">
+                    Forensic evidence lossless audio
+                  </div>
+                </div>
+              </button>
+
+              {/* MP3 Export Button Card */}
+              <button
+                type="button"
+                onClick={() => handleExportRecord(activeRecord, 'mp3')}
+                disabled={downloadingTarget === `${activeRecord.id}-mp3`}
+                className="p-3.5 rounded-xl bg-slate-900/90 hover:bg-slate-850 border border-indigo-500/30 hover:border-indigo-500/80 transition-all text-left group flex items-start gap-3 active:scale-[0.98] shadow-sm hover:shadow-indigo-500/10"
+              >
+                <div className="w-9 h-9 rounded-xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center shrink-0 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
+                  {downloadingTarget === `${activeRecord.id}-mp3` ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-indigo-300" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-white group-hover:text-indigo-300">
+                      Download .MP3
+                    </span>
+                    <span className="px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-mono font-bold">
+                      ID3v2 Tagged
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-300 font-mono mt-0.5">
+                    MPEG Layer-3 • ~{Math.round((activeRecord.durationSeconds * 16) / 1024 * 10) / 10} MB
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-1">
+                    Tagged with GPS & SHA-256 seal
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* Legal Ledger & Diarized Transcript (5 cols) */}
         <div className="lg:col-span-5 space-y-6">
+          {/* Interactive Multi-Select Tagging & Categorization Deck */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Tag className="w-5 h-5 text-purple-400" />
+                <div>
+                  <h4 className="font-bold text-white text-sm">Recording Categorization & Tags</h4>
+                  <p className="text-[11px] text-slate-400">Multi-select tags to classify this recording</p>
+                </div>
+              </div>
+              <span className="text-[10px] text-purple-300 font-mono bg-purple-500/10 px-2.5 py-1 rounded-full border border-purple-500/30 font-bold">
+                {getRecordTags(activeRecord).length} Tag{getRecordTags(activeRecord).length === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            {/* Quick Toggle Preset Tags */}
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block">
+                Toggle Categories:
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {PRESET_CALL_TAGS.map((tag) => {
+                  const isSelected = getRecordTags(activeRecord).includes(tag);
+                  const st = getTagBadgeStyle(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => handleToggleTagOnActive(tag)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 active:scale-95 ${
+                        isSelected
+                          ? `${st.bg} ${st.text} ${st.border} ring-1 ring-purple-500 shadow-sm shadow-purple-500/20 scale-[1.02]`
+                          : 'bg-slate-950/70 text-slate-400 border-slate-800 hover:text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      {isSelected ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                      <span>{tag}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Add Custom Tag Form */}
+            <div className="pt-2 border-t border-slate-800">
+              <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block mb-1.5">
+                Create Custom Tag:
+              </label>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Tag className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5 pointer-events-none" />
+                  <input
+                    type="text"
+                    placeholder="e.g. Contract, VIP, Fraud, Team Review..."
+                    value={customTagInput}
+                    onChange={(e) => setCustomTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomTagOnActive();
+                      }
+                    }}
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddCustomTagOnActive}
+                  disabled={!customTagInput.trim()}
+                  className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-40 text-white text-xs font-bold transition-all active:scale-95 flex items-center gap-1 shadow-md shadow-purple-600/30"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Compliance Audit Passport with Geolocation */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
@@ -947,6 +1973,164 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({ records })
           </div>
         </div>
       </div>
+      )}
+
+      {/* 📥 Live Download Status & Feedback Toast */}
+      {downloadToast && (
+        <div className="fixed bottom-6 right-6 z-50 p-4 rounded-2xl bg-slate-900 border border-emerald-500/60 shadow-2xl shadow-emerald-950/40 flex items-center gap-3.5 animate-fadeIn backdrop-blur-md">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold shadow-inner shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-white flex items-center gap-2">
+              <span>Recording Downloaded</span>
+              <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-mono font-bold">
+                .{downloadToast.format}
+              </span>
+              <span className="text-[10px] text-slate-400 font-mono">({downloadToast.sizeEstimate})</span>
+            </div>
+            <p className="text-[11px] text-slate-300 font-mono truncate max-w-xs mt-0.5">
+              {downloadToast.filename}
+            </p>
+          </div>
+          <button
+            onClick={() => setDownloadToast(null)}
+            className="ml-2 text-slate-500 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+            title="Dismiss notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* ⚠️ Bulk / Single Deletion Confirmation Modal */}
+      {showDeleteConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl p-6 max-w-lg w-full shadow-2xl space-y-4">
+            <div className="flex items-start gap-3.5">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="flex-1">
+                <h3 className="text-base font-bold text-white">
+                  Confirm Deletion of {recordsToDelete.length} Recording{recordsToDelete.length > 1 ? 's' : ''}
+                </h3>
+                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                  You are about to remove {recordsToDelete.length === 1 ? 'this recording' : `${recordsToDelete.length} call recordings`} permanently. This will purge items concurrently from both <strong className="text-white">local browser state</strong> and <strong className="text-purple-300">Cloud Firestore</strong>.
+                </p>
+              </div>
+            </div>
+
+            {/* Cloud Sync State Indicator */}
+            <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between text-xs font-mono">
+              <span className="text-slate-400 flex items-center gap-1.5">
+                <HardDrive className="w-3.5 h-3.5 text-purple-400" />
+                <span>Sync Target:</span>
+              </span>
+              {auth.currentUser ? (
+                <span className="text-emerald-400 font-bold flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>Firestore ({auth.currentUser.email || 'Authenticated'})</span>
+                </span>
+              ) : (
+                <span className="text-amber-400 font-bold">
+                  Local Offline Storage
+                </span>
+              )}
+            </div>
+
+            {/* List of recordings to be deleted */}
+            <div className="max-h-48 overflow-y-auto space-y-1.5 p-2 rounded-xl bg-slate-950/60 border border-slate-800/80 text-xs font-mono">
+              {recordsToDelete.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex items-center justify-between p-2 rounded-lg bg-slate-900/80 border border-slate-800"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                      {renderAppTypeIcon(r.appType, 'w-3.5 h-3.5')}
+                    </span>
+                    <span className="text-white font-bold truncate max-w-[170px]">{r.callerName}</span>
+                    <span className="text-slate-500 text-[10px]">({r.callerNumber})</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-slate-400 text-[11px] shrink-0">
+                    <span>{formatDuration(r.durationSeconds)}</span>
+                    <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 text-[10px]">
+                      {r.audioFormat || (r.id.startsWith('RF2') ? 'wav' : 'opus')}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Warning banner */}
+            <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+              <Trash2 className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>This deletion is permanent and cannot be undone once executed.</span>
+            </div>
+
+            {/* Modal Action Buttons */}
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDeleteConfirm(false);
+                  setRecordsToDelete([]);
+                }}
+                disabled={isDeletingBatch}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white text-xs font-semibold transition-colors disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleExecuteDelete}
+                disabled={isDeletingBatch}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-rose-600/30 transition-all active:scale-95"
+              >
+                {isDeletingBatch ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-white" />
+                    <span>Deleting Concurrently...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-4 h-4" />
+                    <span>Delete {recordsToDelete.length} Recording{recordsToDelete.length > 1 ? 's' : ''}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 🗑️ Live Deletion Confirmation Feedback Toast */}
+      {deleteSuccessToast && (
+        <div className="fixed bottom-6 left-6 z-50 p-4 rounded-2xl bg-slate-900 border border-rose-500/60 shadow-2xl shadow-rose-950/40 flex items-center gap-3.5 animate-fadeIn backdrop-blur-md">
+          <div className="w-10 h-10 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center font-bold shadow-inner shrink-0">
+            <Trash2 className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-white flex items-center gap-2">
+              <span>Recordings Deleted</span>
+              <span className="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[10px] font-mono font-bold">
+                {deleteSuccessToast.count} removed
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-300 mt-0.5 font-sans">
+              Removed concurrently from local memory and Cloud Firestore database.
+            </p>
+          </div>
+          <button
+            onClick={() => setDeleteSuccessToast(null)}
+            className="ml-2 text-slate-500 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+            title="Dismiss notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

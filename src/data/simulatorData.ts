@@ -166,6 +166,37 @@ export const CALL_SCENARIO_PRESETS = [
   { id: 'carrier-test', label: 'Standard Cellular PSTN loopback quality test', text: 'Standard Cellular PSTN loopback quality test' },
 ];
 
+export const PRESET_CALL_TAGS = [
+  'Work',
+  'Personal',
+  'Urgent',
+  'Legal',
+  'Finance',
+  'Client',
+  'Follow-up'
+] as const;
+
+export function getTagBadgeStyle(tag: string): { bg: string; text: string; border: string; dot: string } {
+  switch (tag.toLowerCase()) {
+    case 'urgent':
+      return { bg: 'bg-rose-500/15', text: 'text-rose-300', border: 'border-rose-500/30', dot: 'bg-rose-400' };
+    case 'work':
+      return { bg: 'bg-blue-500/15', text: 'text-blue-300', border: 'border-blue-500/30', dot: 'bg-blue-400' };
+    case 'personal':
+      return { bg: 'bg-emerald-500/15', text: 'text-emerald-300', border: 'border-emerald-500/30', dot: 'bg-emerald-400' };
+    case 'legal':
+      return { bg: 'bg-amber-500/15', text: 'text-amber-300', border: 'border-amber-500/30', dot: 'bg-amber-400' };
+    case 'finance':
+      return { bg: 'bg-teal-500/15', text: 'text-teal-300', border: 'border-teal-500/30', dot: 'bg-teal-400' };
+    case 'client':
+      return { bg: 'bg-cyan-500/15', text: 'text-cyan-300', border: 'border-cyan-500/30', dot: 'bg-cyan-400' };
+    case 'follow-up':
+      return { bg: 'bg-purple-500/15', text: 'text-purple-300', border: 'border-purple-500/30', dot: 'bg-purple-400' };
+    default:
+      return { bg: 'bg-slate-800', text: 'text-slate-300', border: 'border-slate-700', dot: 'bg-slate-400' };
+  }
+}
+
 export const APP_INGESTION_ROUTES = [
   { id: 'cellular', label: 'Cellular', color: 'text-purple-400', border: 'border-purple-500/40', tag: 'Carrier PSTN' },
   { id: 'whatsapp', label: 'WhatsApp', color: 'text-emerald-400', border: 'border-emerald-500/40', tag: 'WhatsApp VoIP' },
@@ -188,6 +219,7 @@ export const INITIAL_SEED_RECORDINGS = [
     audioFormat: 'opus' as const,
     encryptionStatus: 'aes256' as const,
     callDirection: 'incoming' as const,
+    tags: ['Work', 'Urgent'],
     geolocation: {
       latitude: 51.5074,
       longitude: -0.1278,
@@ -216,6 +248,7 @@ export const INITIAL_SEED_RECORDINGS = [
     audioFormat: 'wav' as const,
     encryptionStatus: 'zkp_vault' as const,
     callDirection: 'outgoing' as const,
+    tags: ['Legal', 'Client', 'Work'],
     geolocation: {
       latitude: 37.7749,
       longitude: -122.4194,
@@ -243,6 +276,7 @@ export const INITIAL_SEED_RECORDINGS = [
     audioFormat: 'opus' as const,
     encryptionStatus: 'aes256' as const,
     callDirection: 'incoming' as const,
+    tags: ['Work', 'Follow-up'],
     geolocation: {
       latitude: 52.5200,
       longitude: 13.4050,
@@ -270,6 +304,7 @@ export const INITIAL_SEED_RECORDINGS = [
     audioFormat: 'wav' as const,
     encryptionStatus: 'aes256' as const,
     callDirection: 'outgoing' as const,
+    tags: ['Personal', 'Follow-up'],
     geolocation: {
       latitude: 40.7128,
       longitude: -74.0060,
@@ -296,6 +331,7 @@ export const INITIAL_SEED_RECORDINGS = [
     audioFormat: 'opus' as const,
     encryptionStatus: 'unencrypted' as const,
     callDirection: 'incoming' as const,
+    tags: ['Finance', 'Work'],
     geolocation: {
       latitude: 1.3521,
       longitude: 103.8198,

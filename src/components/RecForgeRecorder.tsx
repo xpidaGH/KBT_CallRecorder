@@ -216,6 +216,7 @@ export const RecForgeRecorder: React.FC<RecForgeRecorderProps> = ({ onRecordingS
       sha256Checksum: Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join(''),
       audioFormat,
       encryptionStatus,
+      tags: [activePreset.category === 'courtroom' ? 'Legal' : activePreset.category === 'podcast' ? 'Work' : 'Field Note'],
       geolocation: geoTagEnabled && geoData ? geoData : undefined,
       transcript: [
         { speaker: 'Field Agent', text: `Capture profile: ${activePreset.name} initiated at ${geoData?.regionName || 'Field'}`, time: '00:01' },

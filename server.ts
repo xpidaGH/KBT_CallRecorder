@@ -164,6 +164,54 @@ app.post('/api/gemini/chat', async (req, res) => {
 });
 
 // ==============================================================================
+// 4. Extract Transcript Summary (Action Items, Names, Phone Numbers)
+// ==============================================================================
+app.post('/api/gemini/extract-summary', async (req, res) => {
+  try {
+    const { transcript } = req.body;
+    if (!transcript) {
+      return res.status(400).json({ error: 'Missing transcript payload' });
+    }
+
+    const ai = getAiClient();
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash',
+      contents: `You are an executive assistant and legal compliance parser. Analyze the following telephone/VoIP audio transcript.
+Extract and categorize into JSON:
+1. "actionItems": array of objects { "text": string, "assignee": string, "priority": "high" | "medium" | "normal", "category": "follow-up" | "task" | "delivery" | "legal" | "review" }
+2. "names": array of objects { "name": string, "role": string }
+3. "phoneNumbers": array of objects { "number": string, "context": string }
+
+Transcript:
+"""
+${transcript}
+"""`,
+      config: {
+        responseMimeType: 'application/json',
+      },
+    });
+
+    let parsed = {};
+    try {
+      parsed = JSON.parse(response.text || '{}');
+    } catch {
+      parsed = { actionItems: [], names: [], phoneNumbers: [] };
+    }
+
+    res.json({
+      success: true,
+      data: parsed,
+      model: 'gemini-3.8-flash',
+    });
+  } catch (error: any) {
+    console.error('[Gemini Extract Summary Error]:', error);
+    res.status(500).json({
+      error: error?.message || 'Failed to extract summary from transcript',
+    });
+  }
+});
+
+// ==============================================================================
 // Development / Production Middleware (Vite SPA integration)
 // ==============================================================================
 async function startServer() {

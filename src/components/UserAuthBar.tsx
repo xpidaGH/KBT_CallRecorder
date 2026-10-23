@@ -18,6 +18,7 @@ import {
   User as UserIcon,
   ShieldCheck,
   Cloud,
+  CloudOff,
   CheckCircle2,
   Database,
   Loader2
@@ -25,9 +26,10 @@ import {
 
 interface UserAuthBarProps {
   onUserChanged?: (user: User | null) => void;
+  cloudSyncEnabled?: boolean;
 }
 
-export const UserAuthBar: React.FC<UserAuthBarProps> = ({ onUserChanged }) => {
+export const UserAuthBar: React.FC<UserAuthBarProps> = ({ onUserChanged, cloudSyncEnabled = true }) => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [dbConnected, setDbConnected] = useState<boolean | null>(null);
@@ -92,7 +94,19 @@ export const UserAuthBar: React.FC<UserAuthBarProps> = ({ onUserChanged }) => {
             <div className="text-xs font-semibold text-slate-200 truncate">
               {currentUser.displayName || currentUser.email?.split('@')[0]}
             </div>
-            <div className="text-[10px] text-emerald-400 font-mono">Syncing to Cloud</div>
+            <div className="text-[10px] font-mono flex items-center gap-1">
+              {cloudSyncEnabled ? (
+                <>
+                  <Cloud className="w-2.5 h-2.5 text-emerald-400" />
+                  <span className="text-emerald-400">Sync Active</span>
+                </>
+              ) : (
+                <>
+                  <CloudOff className="w-2.5 h-2.5 text-amber-400" />
+                  <span className="text-amber-400">Sync Paused</span>
+                </>
+              )}
+            </div>
           </div>
           <button
             onClick={handleSignOut}

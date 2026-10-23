@@ -18,7 +18,8 @@ import {
   Mic,
   MapPin,
   MessageSquare,
-  Compass
+  Compass,
+  Settings
 } from 'lucide-react';
 import { LiveCallSimulator, CallRecordItem } from './components/LiveCallSimulator';
 import { AudioMatrixPlayer } from './components/AudioMatrixPlayer';
@@ -26,6 +27,7 @@ import { CodeStudioExplorer } from './components/CodeStudioExplorer';
 import { MilestonesLab } from './components/MilestonesLab';
 import { UserGuideModal } from './components/UserGuideModal';
 import { InstallationModal } from './components/InstallationModal';
+import { SettingsModal } from './components/SettingsModal';
 import { UserAuthBar } from './components/UserAuthBar';
 import { AudioTranscribeStudio } from './components/AudioTranscribeStudio';
 import { MapsGroundingExplorer } from './components/MapsGroundingExplorer';
@@ -35,7 +37,7 @@ import { RecForgeRecorder } from './components/RecForgeRecorder';
 import { USER_GUIDE_TRANSLATIONS } from './data/translations';
 import { INITIAL_SEED_RECORDINGS } from './data/simulatorData';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { collection, doc, setDoc, getDocs, onSnapshot } from 'firebase/firestore';
+import { collection, doc, setDoc, getDocs, onSnapshot, deleteDoc } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 
 export default function App() {
@@ -44,15 +46,27 @@ export default function App() {
   >('simulator');
   const [isUserGuideOpen, setIsUserGuideOpen] = useState<boolean>(false);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
+  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState<boolean>(false);
   const [selectedLanguage, setSelectedLanguage] = useState<string>('en');
   const [user, setUser] = useState<User | null>(null);
+
+  // Global Cloud Sync Toggle: Enable/Disable real-time Firestore synchronization to preserve data/bandwidth
+  const [cloudSyncEnabled, setCloudSyncEnabled] = useState<boolean>(() => {
+    const saved = localStorage.getItem('kbt_cloud_sync_enabled');
+    return saved !== null ? saved === 'true' : true;
+  });
+
+  const handleToggleCloudSync = (enabled: boolean) => {
+    setCloudSyncEnabled(enabled);
+    localStorage.setItem('kbt_cloud_sync_enabled', String(enabled));
+  };
 
   // Centralized initial seed recordings library (5 multi-platform recordings across PSTN & VoIP)
   const [recordings, setRecordings] = useState<CallRecordItem[]>(INITIAL_SEED_RECORDINGS);
 
-  // Sync recordings with Firestore when user logs in
+  // Sync recordings with Firestore when user logs in AND Cloud Sync is enabled
   useEffect(() => {
-    if (!user) return;
+    if (!user || !cloudSyncEnabled) return;
     const recordsPath = `users/${user.uid}/records`;
 
     const unsubscribe = onSnapshot(
@@ -80,13 +94,13 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, [user]);
+  }, [user, cloudSyncEnabled]);
 
   const handleCallSaved = async (newRecord: CallRecordItem) => {
     setRecordings((prev) => [newRecord, ...prev]);
 
-    // Persist to Cloud Firestore if user is authenticated
-    if (user) {
+    // Persist to Cloud Firestore if user is authenticated AND Cloud Sync is active
+    if (user && cloudSyncEnabled) {
       const recordPath = `users/${user.uid}/records/${newRecord.id}`;
       try {
         await setDoc(doc(db, 'users', user.uid, 'records', newRecord.id), {
@@ -97,6 +111,97 @@ export default function App() {
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, recordPath);
       }
+    } else {
+      // Data Saver mode: Save to local offline queue in localStorage
+      try {
+        const pendingJson = localStorage.getItem('kbt_pending_offline_records') || '[]';
+        const pending: CallRecordItem[] = JSON.parse(pendingJson);
+        pending.unshift(newRecord);
+        localStorage.setItem('kbt_pending_offline_records', JSON.stringify(pending.slice(0, 50)));
+      } catch (e) {
+        console.warn('Could not cache offline record in localStorage', e);
+      }
+    }
+  };
+
+  const handleUpdateRecordTags = async (recordId: string, tags: string[]) => {
+    setRecordings((prev) =>
+      prev.map((r) => (r.id === recordId ? { ...r, tags } : r))
+    );
+
+    if (user && cloudSyncEnabled) {
+      const recordPath = `users/${user.uid}/records/${recordId}`;
+      try {
+        await setDoc(
+          doc(db, 'users', user.uid, 'records', recordId),
+          { tags, updatedAt: new Date().toISOString() },
+          { merge: true }
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, recordPath);
+      }
+    }
+  };
+
+  // Bulk and single deletion handler: removes from local React state and Cloud Firestore concurrently
+  const handleDeleteRecords = async (recordIds: string[]) => {
+    if (!recordIds || recordIds.length === 0) return;
+
+    // 1. Immediately remove from local React state for instantaneous UI responsiveness
+    setRecordings((prev) => prev.filter((r) => !recordIds.includes(r.id)));
+
+    // 2. Clean up local offline pending queue in localStorage
+    try {
+      const pendingJson = localStorage.getItem('kbt_pending_offline_records');
+      if (pendingJson) {
+        const pending: CallRecordItem[] = JSON.parse(pendingJson);
+        const filteredPending = pending.filter((r) => !recordIds.includes(r.id));
+        localStorage.setItem('kbt_pending_offline_records', JSON.stringify(filteredPending));
+      }
+    } catch (e) {
+      console.warn('Failed to update offline records cache:', e);
+    }
+
+    // 3. Concurrently delete documents from Cloud Firestore if user is authenticated
+    if (user) {
+      const deletePromises = recordIds.map(async (id) => {
+        const recordPath = `users/${user.uid}/records/${id}`;
+        try {
+          await deleteDoc(doc(db, 'users', user.uid, 'records', id));
+          return { id, success: true };
+        } catch (error) {
+          console.error(`Failed to delete record ${id} from Firestore:`, error);
+          handleFirestoreError(error, OperationType.DELETE, recordPath);
+          return { id, success: false, error };
+        }
+      });
+      await Promise.allSettled(deletePromises);
+    }
+  };
+
+  // Selective manual push of all local recordings on demand without continuous streaming
+  const handleManualSyncNow = async () => {
+    if (!user) return { success: false, message: 'Please sign in with Google first to sync recordings.' };
+    let syncedCount = 0;
+    try {
+      for (const rec of recordings) {
+        const recordPath = `users/${user.uid}/records/${rec.id}`;
+        await setDoc(
+          doc(db, 'users', user.uid, 'records', rec.id),
+          {
+            ...rec,
+            userId: user.uid,
+            syncedAt: new Date().toISOString()
+          },
+          { merge: true }
+        );
+        syncedCount++;
+      }
+      localStorage.removeItem('kbt_pending_offline_records');
+      return { success: true, count: syncedCount };
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/records`);
+      return { success: false, message: err.message || 'Manual sync failed' };
     }
   };
 
@@ -132,7 +237,27 @@ export default function App() {
           {/* User Auth, Language & Action Buttons */}
           <div className="flex items-center gap-2.5">
             {/* Firebase Auth Google Sign In Bar */}
-            <UserAuthBar onUserChanged={(u) => setUser(u)} />
+            <UserAuthBar onUserChanged={(u) => setUser(u)} cloudSyncEnabled={cloudSyncEnabled} />
+
+            {/* Global Settings & Cloud Sync Control Button */}
+            <button
+              onClick={() => setIsSettingsModalOpen(true)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all active:scale-95 ${
+                cloudSyncEnabled
+                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                  : 'bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border-amber-500/50 shadow-sm shadow-amber-950/30'
+              }`}
+              title="Open System Settings & Cloud Sync Controls"
+            >
+              <Settings className={`w-3.5 h-3.5 ${cloudSyncEnabled ? 'text-purple-400' : 'text-amber-400'}`} />
+              <span className="hidden md:inline">Settings</span>
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  cloudSyncEnabled ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+                }`}
+                title={cloudSyncEnabled ? 'Cloud Sync: Active' : 'Cloud Sync: Paused (Data Saver)'}
+              />
+            </button>
 
             {/* 22-Language Selector Dropdown */}
             <div className="relative hidden xl:flex items-center">
@@ -179,7 +304,7 @@ export default function App() {
           {[
             { id: 'simulator', label: 'Cube ACR Mobile Simulator', icon: Smartphone, badge: 'Live Demo' },
             { id: 'player', label: 'Web Audio Matrix & Vault', icon: Sliders, badge: `${recordings.length} Calls` },
-            { id: 'dsp', label: 'Audio Editor DSP', icon: Sparkles, badge: 'Spectral Sub' },
+            { id: 'dsp', label: 'Audio Editor DSP', icon: Sparkles, badge: '-3dB Norm & DSP' },
             { id: 'recforge', label: 'RecForge II Field Deck', icon: Compass, badge: 'GPS Geo' },
             { id: 'transcribe', label: 'Audio Transcribe', icon: Mic, badge: 'gemini-3.5' },
             { id: 'maps', label: 'Maps Grounding', icon: MapPin, badge: 'googleMaps' },
@@ -242,7 +367,7 @@ export default function App() {
               </div>
             </div>
 
-            <LiveCallSimulator onCallSaved={handleCallSaved} />
+            <LiveCallSimulator onCallSaved={handleCallSaved} cloudSyncEnabled={cloudSyncEnabled} />
           </div>
         )}
 
@@ -264,14 +389,20 @@ export default function App() {
               </div>
             </div>
 
-            <AudioMatrixPlayer records={recordings} />
+            <AudioMatrixPlayer
+              records={recordings}
+              onUpdateRecordTags={handleUpdateRecordTags}
+              onDeleteRecords={handleDeleteRecords}
+              cloudSyncEnabled={cloudSyncEnabled}
+              onOpenSettings={() => setIsSettingsModalOpen(true)}
+            />
           </div>
         )}
 
-        {/* VIEW 3: Audio Editor DSP (Background Noise Removal via Spectral Subtraction) */}
+        {/* VIEW 3: Audio Editor DSP (Background Noise Removal via Spectral Subtraction & -3dB Normalization) */}
         {activeTab === 'dsp' && (
           <div className="space-y-6">
-            <AudioEditorDsp />
+            <AudioEditorDsp records={recordings} />
           </div>
         )}
 
@@ -356,6 +487,17 @@ export default function App() {
       <InstallationModal
         isOpen={isInstallModalOpen}
         onClose={() => setIsInstallModalOpen(false)}
+      />
+
+      {/* System Settings & Cloud Sync Management Modal */}
+      <SettingsModal
+        isOpen={isSettingsModalOpen}
+        onClose={() => setIsSettingsModalOpen(false)}
+        cloudSyncEnabled={cloudSyncEnabled}
+        onToggleCloudSync={handleToggleCloudSync}
+        user={user}
+        recordingsCount={recordings.length}
+        onManualSyncNow={handleManualSyncNow}
       />
     </div>
   );

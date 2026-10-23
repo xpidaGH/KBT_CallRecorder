@@ -211,6 +211,7 @@ export async function exportBatchRecordingsZip(
       geolocation: r.geolocation || 'Not tagged',
       audioFormat: r.audioFormat || 'wav',
       encryptionStatus: r.encryptionStatus || 'aes256',
+      tags: r.tags || [],
     }))
   };
 
@@ -255,6 +256,7 @@ export async function exportBatchRecordingsZip(
       platform: rec.appType,
       durationSeconds: rec.durationSeconds,
       timestamp: rec.timestamp,
+      tags: rec.tags || [],
       compliance: {
         mode: rec.complianceMode,
         beepsInjected: rec.beepsInjected,

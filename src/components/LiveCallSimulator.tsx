@@ -32,12 +32,16 @@ import {
   ChevronUp,
   Sliders,
   Check,
-  AlertCircle
+  AlertCircle,
+  Tag,
+  Cloud,
+  CloudOff
 } from 'lucide-react';
 import { audioEngine } from '../utils/audioEngine';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { collection, doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { renderAppTypeIcon } from '../data/brandIcons';
+import { PRESET_CALL_TAGS, getTagBadgeStyle } from '../data/simulatorData';
 
 export interface CallRecordItem {
   id: string;
@@ -62,6 +66,7 @@ export interface CallRecordItem {
   audioFormat?: 'wav' | 'mp3' | 'opus';
   encryptionStatus?: 'aes256' | 'unencrypted' | 'zkp_vault';
   callDirection?: 'incoming' | 'outgoing';
+  tags?: string[];
 }
 
 export interface ScheduledFakeCall {
@@ -71,6 +76,7 @@ export interface ScheduledFakeCall {
   avatar: string;
   appType: 'cellular' | 'whatsapp' | 'telegram' | 'skype' | 'wechat';
   tag: string;
+  tags?: string[];
   scheduledAt: number;
   delaySeconds: number;
   autoAnswer: boolean;
@@ -82,9 +88,10 @@ export interface ScheduledFakeCall {
 
 interface LiveCallSimulatorProps {
   onCallSaved: (record: CallRecordItem) => void;
+  cloudSyncEnabled?: boolean;
 }
 
-export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSaved }) => {
+export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSaved, cloudSyncEnabled = true }) => {
   // Call States: 'idle' | 'calling' | 'ringing' | 'active' | 'ended'
   const [callState, setCallState] = useState<'idle' | 'calling' | 'ringing' | 'active' | 'ended'>('idle');
   const [appType, setAppType] = useState<'cellular' | 'whatsapp' | 'telegram' | 'skype' | 'wechat'>('whatsapp');
@@ -99,6 +106,29 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
   const [isRecording, setIsRecording] = useState<boolean>(true);
   const [isCubeWidgetDocked, setIsCubeWidgetDocked] = useState<boolean>(false);
   const [taggedMoments, setTaggedMoments] = useState<number[]>([]);
+
+  // Call Categorization & Tagging State (Multi-Select)
+  const [selectedTags, setSelectedTags] = useState<string[]>(['Work', 'Urgent']);
+  const [newTagInput, setNewTagInput] = useState<string>('');
+  const [isTagDropdownOpen, setIsTagDropdownOpen] = useState<boolean>(false);
+
+  const toggleTag = (tag: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
+
+  const handleAddCustomTag = () => {
+    const trimmed = newTagInput.trim();
+    if (trimmed && !selectedTags.includes(trimmed)) {
+      setSelectedTags((prev) => [...prev, trimmed]);
+      setNewTagInput('');
+    }
+  };
+
+  const handleRemoveTag = (tagToRemove: string) => {
+    setSelectedTags((prev) => prev.filter((t) => t !== tagToRemove));
+  };
 
   // Canvas ref for dual-channel oscilloscope
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -319,6 +349,9 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
     }
 
     setAppType(call.appType);
+    if (call.tags && call.tags.length > 0) {
+      setSelectedTags(call.tags);
+    }
     setActiveCallerOverride({
       name: call.contactName,
       number: call.contactNumber,
@@ -470,6 +503,7 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
       complianceMode,
       beepsInjected: beepLog.length,
       sha256Checksum: Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join(''),
+      tags: selectedTags.length > 0 ? [...selectedTags] : ['Work'],
       transcript: [
         { speaker: 'Local Caller', text: complianceMode === 'verbal' ? 'Notice: This call is recorded for quality and compliance.' : 'Hello, thanks for taking the call!', time: '00:01' },
         { speaker: 'Remote Caller', text: callerToSave.scenario || 'Hi! Yes, I agree and can hear you loud and clear.', time: '00:04' },
@@ -550,6 +584,7 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
       avatar: contactInfo.avatar,
       appType: contactInfo.appType,
       tag: contactInfo.tag,
+      tags: selectedTags.length > 0 ? [...selectedTags] : ['Work'],
       scheduledAt: Date.now() + schedDelaySeconds * 1000,
       delaySeconds: schedDelaySeconds,
       autoAnswer: schedAutoAnswer,
@@ -612,6 +647,17 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
           <div className="flex items-center justify-between text-[11px] text-slate-400 pt-3 px-2 z-20">
             <span className="font-semibold text-slate-300">09:41</span>
             <div className="flex items-center gap-1.5">
+              {cloudSyncEnabled ? (
+                <span className="text-[9px] font-mono text-purple-300 flex items-center gap-0.5 bg-purple-950/60 px-1.5 py-0.2 rounded border border-purple-500/30" title="Cloud Sync Active (Firestore)">
+                  <Cloud className="w-2.5 h-2.5 text-emerald-400" />
+                  <span>Cloud</span>
+                </span>
+              ) : (
+                <span className="text-[9px] font-mono text-amber-300 flex items-center gap-0.5 bg-amber-950/60 px-1.5 py-0.2 rounded border border-amber-500/30" title="Data Saver Mode: Cloud Sync Paused">
+                  <CloudOff className="w-2.5 h-2.5 text-amber-400" />
+                  <span>Saver</span>
+                </span>
+              )}
               <span className="text-[10px] uppercase font-bold text-emerald-400">5G</span>
               <div className="w-4 h-2.5 border border-slate-500 rounded-xs p-0.5">
                 <div className="w-full h-full bg-slate-300 rounded-xs" />
@@ -768,6 +814,105 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
                 </span>
               )}
             </div>
+
+            {/* Multi-Select Categorization & Tagging Panel */}
+            <div className="mt-4 w-full px-1">
+              <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1.5 font-bold uppercase tracking-wider">
+                <span className="flex items-center gap-1">
+                  <Tag className="w-3 h-3 text-purple-400" />
+                  <span>Call Tags ({selectedTags.length})</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsTagDropdownOpen(!isTagDropdownOpen)}
+                  className="text-purple-400 hover:text-purple-300 text-[10px] lowercase font-semibold transition-colors flex items-center gap-0.5"
+                >
+                  {isTagDropdownOpen ? <span>Hide</span> : <span>+ Manage</span>}
+                </button>
+              </div>
+
+              {/* Selected Tag Badges */}
+              <div className="flex flex-wrap items-center justify-center gap-1 min-h-[22px]">
+                {selectedTags.map((tag) => {
+                  const style = getTagBadgeStyle(tag);
+                  return (
+                    <span
+                      key={tag}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border transition-all ${style.bg} ${style.text} ${style.border}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${style.dot}`} />
+                      <span>{tag}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveTag(tag);
+                        }}
+                        className="hover:text-white opacity-70 hover:opacity-100 ml-0.5"
+                        title={`Remove tag ${tag}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  );
+                })}
+                {selectedTags.length === 0 && (
+                  <span className="text-[10px] text-slate-500 italic">No tags selected (tap Manage)</span>
+                )}
+              </div>
+
+              {/* Tag Selector Drawer/Pill Selector */}
+              {isTagDropdownOpen && (
+                <div className="mt-2 p-2 rounded-xl bg-slate-950/95 border border-purple-500/40 space-y-2 text-left shadow-xl animate-in fade-in duration-150">
+                  <div className="text-[10px] font-semibold text-slate-300">Preset Categories:</div>
+                  <div className="flex flex-wrap gap-1">
+                    {PRESET_CALL_TAGS.map((tag) => {
+                      const isSelected = selectedTags.includes(tag);
+                      const style = getTagBadgeStyle(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => toggleTag(tag)}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-all flex items-center gap-1 ${
+                            isSelected
+                              ? `${style.bg} ${style.text} ${style.border} ring-1 ring-purple-500 scale-[1.02]`
+                              : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                          }`}
+                        >
+                          {isSelected ? <Check className="w-2.5 h-2.5" /> : <Plus className="w-2.5 h-2.5" />}
+                          <span>{tag}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Add Custom Tag Input */}
+                  <div className="flex items-center gap-1 pt-1.5 border-t border-slate-800">
+                    <input
+                      type="text"
+                      placeholder="Add custom tag (e.g. VIP, Contract)..."
+                      value={newTagInput}
+                      onChange={(e) => setNewTagInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddCustomTag();
+                        }
+                      }}
+                      className="flex-1 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[10px] text-white focus:outline-none focus:border-purple-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomTag}
+                      className="px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-bold shadow-sm"
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* 🌟 CUBE ACR FLOATING ON-SCREEN WIDGET (Overlay View) */}
@@ -786,6 +931,34 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
                 </div>
                 <div className="text-[10px] text-slate-300 font-mono bg-black/40 px-2 py-0.5 rounded-full">
                   {formatTime(callDuration)}
+                </div>
+              </div>
+
+              {/* Active Tags in Floating Widget */}
+              <div className="flex items-center justify-between gap-1 text-[10px] mb-2 px-1">
+                <span className="text-slate-400 font-semibold flex items-center gap-1 shrink-0">
+                  <Tag className="w-2.5 h-2.5 text-pink-400" />
+                  <span>Tags:</span>
+                </span>
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {selectedTags.map((tag) => {
+                    const st = getTagBadgeStyle(tag);
+                    return (
+                      <span key={tag} className={`px-1.5 py-0.2 rounded text-[9px] font-bold border whitespace-nowrap ${st.bg} ${st.text} ${st.border}`}>
+                        {tag}
+                      </span>
+                    );
+                  })}
+                  <button
+                    onClick={() => toggleTag('Urgent')}
+                    className={`px-1.5 py-0.2 rounded text-[9px] font-bold border transition-colors whitespace-nowrap ${
+                      selectedTags.includes('Urgent')
+                        ? 'bg-rose-500/30 text-rose-300 border-rose-500'
+                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                    }`}
+                  >
+                    {selectedTags.includes('Urgent') ? '★ Urgent' : '+ Urgent'}
+                  </button>
                 </div>
               </div>
 
@@ -1100,6 +1273,35 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
                 </div>
               </div>
 
+              {/* Step 4: Call Tags (Multi-Select) */}
+              <div className="space-y-1.5 pt-1">
+                <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <Tag className="w-3.5 h-3.5 text-purple-400" />
+                  <span>Assign Tags to Scheduled Call:</span>
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {PRESET_CALL_TAGS.map((tag) => {
+                    const isSelected = selectedTags.includes(tag);
+                    const style = getTagBadgeStyle(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => toggleTag(tag)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all border flex items-center gap-1.5 ${
+                          isSelected
+                            ? `${style.bg} ${style.text} ${style.border} ring-1 ring-purple-500`
+                            : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        {isSelected ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                        <span>{tag}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Form Action Buttons */}
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
                 <button
@@ -1187,6 +1389,18 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
                               <div className="text-[11px] text-slate-400 font-mono mt-0.5">
                                 {call.contactNumber} • {call.autoAnswer ? 'Auto-pickup (7s)' : 'Manual Answer'}
                               </div>
+                              {call.tags && call.tags.length > 0 && (
+                                <div className="flex flex-wrap gap-1 mt-1">
+                                  {call.tags.map((t) => {
+                                    const st = getTagBadgeStyle(t);
+                                    return (
+                                      <span key={t} className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${st.bg} ${st.text} ${st.border}`}>
+                                        #{t}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
                           </div>
 
