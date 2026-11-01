@@ -42,6 +42,7 @@ import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { collection, doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { renderAppTypeIcon } from '../data/brandIcons';
 import { PRESET_CALL_TAGS, getTagBadgeStyle } from '../data/simulatorData';
+import { KbtBrandLogo } from './KbtBrandLogo';
 
 export interface CallRecordItem {
   id: string;
@@ -663,6 +664,23 @@ export const LiveCallSimulator: React.FC<LiveCallSimulatorProps> = ({ onCallSave
                 <div className="w-full h-full bg-slate-300 rounded-xs" />
               </div>
             </div>
+          </div>
+
+          {/* Mobile App Bar with KBT Brand Logo (iOS / Android use case) */}
+          <div className="flex items-center justify-between px-2 pt-2 pb-1.5 z-20 border-b border-slate-800/80">
+            <div className="flex items-center gap-2">
+              <KbtBrandLogo variant="mobile-appbar" interactive={true} />
+              <div>
+                <div className="text-[11px] font-bold text-white leading-tight flex items-center gap-1.5">
+                  <span>KBT CallRecorder</span>
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                </div>
+                <div className="text-[9px] text-slate-400 font-mono">Mobile App Bar • 28×28 Squircle</div>
+              </div>
+            </div>
+            <span className="text-[9px] font-mono text-purple-300 bg-purple-950/60 px-2 py-0.5 rounded border border-purple-500/30">
+              Pro v2.4
+            </span>
           </div>
 
           {/* Incoming Call Notification Heads-up Banner */}

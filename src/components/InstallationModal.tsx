@@ -14,6 +14,7 @@ import {
   Sparkles,
   Info
 } from 'lucide-react';
+import { KbtBrandLogo } from './KbtBrandLogo';
 
 interface InstallationModalProps {
   isOpen: boolean;
@@ -81,9 +82,7 @@ export const InstallationModal: React.FC<InstallationModalProps> = ({ isOpen, on
         {/* Header */}
         <div className="flex items-center justify-between p-5 border-b border-slate-800 bg-slate-900/95 sticky top-0 z-20">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-600 flex items-center justify-center shadow-lg shadow-emerald-500/20">
-              <Download className="w-5 h-5 text-white" />
-            </div>
+            <KbtBrandLogo variant="web-header" interactive={true} />
             <div>
               <h2 className="text-xl font-bold text-white tracking-tight">
                 Native Device Installation & Download Center
@@ -229,6 +228,25 @@ export const InstallationModal: React.FC<InstallationModalProps> = ({ isOpen, on
 
           {activePlatform === 'windows' && (
             <div className="space-y-4">
+              {/* Windows 11 Desktop Title Bar Preview (App Icon Use Case) */}
+              <div className="rounded-xl bg-slate-900 border border-slate-700/80 overflow-hidden shadow-md">
+                <div className="bg-slate-800/90 px-3 py-2 flex items-center justify-between border-b border-slate-700">
+                  <div className="flex items-center gap-2">
+                    <KbtBrandLogo variant="desktop-titlebar" interactive={true} />
+                    <span className="text-xs font-mono text-slate-200">KBT CallRecorder - Windows Desktop Title Bar (20×20 App Icon)</span>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs text-slate-400 font-mono">
+                    <span className="hover:text-white cursor-pointer">—</span>
+                    <span className="hover:text-white cursor-pointer">▢</span>
+                    <span className="hover:text-rose-400 cursor-pointer">✕</span>
+                  </div>
+                </div>
+                <div className="p-3 text-[11px] text-slate-300 font-mono flex items-center justify-between bg-slate-950/60">
+                  <span>Tauri v2 Native Win32 Subsystem • MSI Signed</span>
+                  <span className="text-emerald-400">WASAPI Loopback: Active</span>
+                </div>
+              </div>
+
               <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h4 className="font-bold text-white text-base">Windows 10/11 Installer (.MSI)</h4>
@@ -254,6 +272,26 @@ export const InstallationModal: React.FC<InstallationModalProps> = ({ isOpen, on
 
           {activePlatform === 'macos' && (
             <div className="space-y-4">
+              {/* macOS Sonoma Desktop Window Title Bar Preview (App Icon Use Case) */}
+              <div className="rounded-xl bg-slate-900 border border-slate-700/80 overflow-hidden shadow-md">
+                <div className="bg-slate-800/90 px-3 py-2 flex items-center justify-between border-b border-slate-700">
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 mr-2">
+                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                    </div>
+                    <KbtBrandLogo variant="desktop-titlebar" interactive={true} />
+                    <span className="text-xs font-mono text-slate-200">KBT CallRecorder - macOS Window Title Bar (20×20 App Icon)</span>
+                  </div>
+                  <span className="text-[10px] font-mono text-slate-400">Universal Binary (M1-M4 & Intel)</span>
+                </div>
+                <div className="p-3 text-[11px] text-slate-300 font-mono flex items-center justify-between bg-slate-950/60">
+                  <span>CoreAudio Loopback Aggregator • DMG Package</span>
+                  <span className="text-emerald-400">BlackHole 2ch: Ready</span>
+                </div>
+              </div>
+
               <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h4 className="font-bold text-white text-base">macOS Universal Disk Image (.DMG)</h4>

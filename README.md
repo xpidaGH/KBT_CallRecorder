@@ -276,6 +276,40 @@ English, French, German, Italian, Spanish, Portuguese, Indonesian, Swahili, Turk
 
 Features native **`window.speechSynthesis` Text-to-Speech (TTS)** that automatically selects the closest matching voice for each language, with play, pause, resume, pitch, and playback rate controls.
 
+### 11. Multi-Platform Brand Logo & Responsive Icon Matrix
+- **Cybernetic Arachnid Brand Identity**: Built in accordance with the KBT Integration Guide (`kbt-integration-guide.txt`), featuring a high-contrast cybernetic arachnid motif in neon cyber-lime green (`#10B981` / `#22C55E`), electric cyan, and warning yellow on deep obsidian armor plating.
+- **Precision Adaptive Variants (`KbtBrandLogo`)**:
+  - **`Web Header Bar` (40×40 px)**: High-resolution header badge with responsive glowing ring indicator, brand title, and quick interactive inspector.
+  - **`Mobile App Bar` (28×28 px)**: Native continuous superellipse (`.mask-squircle`) optimized for iOS Dynamic Island and Android Material Top App Bars.
+  - **`Desktop Title Bar` (20×20 px)**: Compact, pixel-aligned taskbar and window frame icon calibrated for Windows 11 Fluent title bars and macOS Sonoma traffic-light windows.
+  - **`Large Showcase` (96×96 px)**: Master vector asset showcase for installers, splash screens, and app store listings.
+- **Interactive Title Bar & Asset Matrix Modal**: Click the header logo to inspect real-time mockups of Windows 11, macOS Sonoma, iOS, and Android top bars, complete with 1-click icon download links (20px, 28px, 40px, 512px) and SVG squircle mask code snippets.
+
+---
+
+### 12. Dynamic 5-Theme Architecture & Instant Persistence
+Access the **"Theme Settings"** button directly in the main navigation bar to switch between 5 professionally calibrated visual personalities:
+1. **Editorial & Refined**: Sophisticated serif typography (`Playfair Display` & `Lora`), generous whitespace, crisp border lines, and warm light paper background (`#fbfbfa`).
+2. **Technical & Systematic**: Monospace typography (`JetBrains Mono`), high-density layouts, visible engineering grid borders (`#27272a`), deep slate backdrops, and amber accents.
+3. **Warm & Approachable**: Soft pastel cards, friendly rounded pill buttons, organic corners (`rounded-2xl`), and warm apricot/rose gold accents.
+4. **Elegant Dark**: Sleek midnight palette (`#09090b`), high-contrast luminous emerald and cyan borders, tailored dark accents, and zero eye-strain contrast.
+5. **Vibrant Palette**: High-energy electric gradients, bold purple/fuchsia glows, vivid cyan highlights, and punchy saturated badges.
+- **Instant Reactive CSS Variables**: Dynamically recalculates `--bg-primary`, `--bg-card`, `--text-main`, `--accent-primary`, and font families on the `<html>` root without page reload.
+- **Persistent Storage**: Automatically preserves user choice in browser `localStorage` (`kbt_ui_theme`) and restores it seamlessly across browser sessions.
+- **Accessible UX**: Centered modal overlay supporting backdrop dismiss, Escape key, and close button.
+
+---
+
+### 13. Automated Multi-Platform CI/CD & Code-Signing Pipeline
+Detailed instructions and production workflows are available in [GitHub_Actions.md](./GitHub_Actions.md):
+- **3-OS Parallel Build Matrix**: Compiles simultaneous artifacts on `macos-latest` (iOS `.ipa` + macOS `.dmg` Universal Binary), `windows-latest` (Windows `.exe` + `.msi` via Tauri/WiX), and `ubuntu-latest` (Android `.apk` / `.aab` + Linux `.deb` / `.AppImage` with PipeWire).
+- **In-Memory Base64 Secret Injection**: Zero plain-text files committed to Git. Certificates and keystores are encoded in Base64 (with both Bash and PowerShell guides provided) and decoded directly into ephemeral runner memory during compilation.
+- **Dynamic iOS `exportOptions.plist`**: Sanitizes sensitive Apple Developer Team ID, Bundle ID, and Provisioning Profile names by injecting them on the fly from GitHub Secrets.
+- **Automated Store Distribution**: Instant deployment to **Apple TestFlight** via App Store Connect API keys and **Google Play Internal Testing Track** via service account JSON credentials.
+- **Continuous Versioning**: Increments build versions automatically using `${{ github.run_number }}`.
+- **Automated GitHub Releases with Changelog**: Automatically parses git commit messages since the last tag, packages desktop binaries (`.msi`, `.dmg`, `.AppImage`), and generates published release notes.
+- **Multi-Channel Team Alerts**: Dispatches immediate notification payloads to Slack webhooks, Discord webhooks, or SMTP Email on build success or failure.
+
 ---
 
 ## 📁 Project Directory Structure
@@ -289,15 +323,18 @@ Features native **`window.speechSynthesis` Text-to-Speech (TTS)** that automatic
 ├── tsconfig.json                   # Strict TypeScript compiler options
 ├── firebase-applet-config.json     # Firebase project and Firestore client credentials
 ├── firestore.rules                 # Cloud Firestore security rules
+├── GitHub_Actions.md               # Multi-platform CI/CD, code signing & publishing guide
 ├── src/
-│   ├── App.tsx                     # Main application layout, navigation tabs & global state
+│   ├── App.tsx                     # Main application layout, navigation tabs, theme state
 │   ├── main.tsx                    # React 19 application bootstrapping
-│   ├── index.css                   # Global Tailwind CSS imports & animations
+│   ├── index.css                   # Global CSS, squircle mask & 5-theme CSS variable engine
 │   ├── firebase.ts                 # Firebase initialization & Firestore error handler
 │   ├── components/
+│   │   ├── KbtBrandLogo.tsx            # Multi-platform brand logo & title bar asset modal
+│   │   ├── ThemeSettingsModal.tsx      # 5-theme selector modal with live preview & persistence
 │   │   ├── AudioComparisonMatrix.tsx   # A/B side-by-side playback & waveform overlay comparison
 │   │   ├── AudioMatrixPlayer.tsx       # Post-call Web Audio channel isolation & vault review
-│   │   ├── AudioEditorDsp.tsx          # Spectral subtraction noise removal DSP pipeline
+│   │   ├── AudioEditorDsp.tsx          # Spectral subtraction noise removal & -3dB normalization
 │   │   ├── AudioTranscribeStudio.tsx   # AI transcription & automatic summary extraction
 │   │   ├── LiveCallSimulator.tsx       # Cube ACR mobile viewport, widget & call scheduler
 │   │   ├── RecForgeRecorder.tsx        # RecForge II field recorder with GPS telemetry

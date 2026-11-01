@@ -19,8 +19,11 @@ import {
   MapPin,
   MessageSquare,
   Compass,
-  Settings
+  Settings,
+  Palette
 } from 'lucide-react';
+import { KbtBrandLogo } from './components/KbtBrandLogo';
+import { ThemeSettingsModal, UiThemeId } from './components/ThemeSettingsModal';
 import { LiveCallSimulator, CallRecordItem } from './components/LiveCallSimulator';
 import { AudioMatrixPlayer } from './components/AudioMatrixPlayer';
 import { CodeStudioExplorer } from './components/CodeStudioExplorer';
@@ -47,8 +50,30 @@ export default function App() {
   const [isUserGuideOpen, setIsUserGuideOpen] = useState<boolean>(false);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState<boolean>(false);
+  const [isThemeModalOpen, setIsThemeModalOpen] = useState<boolean>(false);
   const [selectedLanguage, setSelectedLanguage] = useState<string>('en');
   const [user, setUser] = useState<User | null>(null);
+
+  // 5 Distinct UI Theme Variations State with localStorage persistence
+  const [activeTheme, setActiveTheme] = useState<UiThemeId>(() => {
+    const saved = localStorage.getItem('kbt_ui_theme');
+    return (saved as UiThemeId) || 'dark';
+  });
+
+  // Ensure DOM attribute data-theme updates instantly
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', activeTheme);
+    document.body.setAttribute('data-theme', activeTheme);
+    localStorage.setItem('kbt_ui_theme', activeTheme);
+  }, [activeTheme]);
+
+  const handleSelectTheme = (newTheme: UiThemeId) => {
+    setActiveTheme(newTheme);
+    document.documentElement.setAttribute('data-theme', newTheme);
+    document.body.setAttribute('data-theme', newTheme);
+    localStorage.setItem('kbt_ui_theme', newTheme);
+    setIsThemeModalOpen(false);
+  };
 
   // Global Cloud Sync Toggle: Enable/Disable real-time Firestore synchronization to preserve data/bandwidth
   const [cloudSyncEnabled, setCloudSyncEnabled] = useState<boolean>(() => {
@@ -213,10 +238,8 @@ export default function App() {
           {/* Logo & Branding */}
           <div className="flex items-center gap-3">
             <div className="relative">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-pink-500 via-purple-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-purple-500/25">
-                <Radio className="w-5 h-5 text-white animate-pulse" />
-              </div>
-              <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 bg-emerald-500 rounded-full border-2 border-slate-900" />
+              <KbtBrandLogo variant="web-header" interactive={true} />
+              <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 bg-emerald-500 rounded-full border-2 border-slate-900" title="KBT Core Engine Online" />
             </div>
 
             <div>
@@ -238,6 +261,19 @@ export default function App() {
           <div className="flex items-center gap-2.5">
             {/* Firebase Auth Google Sign In Bar */}
             <UserAuthBar onUserChanged={(u) => setUser(u)} cloudSyncEnabled={cloudSyncEnabled} />
+
+            {/* Theme Settings Button */}
+            <button
+              onClick={() => setIsThemeModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-purple-300 text-xs font-bold border border-purple-500/30 active:scale-95 transition-all shadow-sm"
+              title="Open Theme Settings to choose from 5 UI theme variations"
+            >
+              <Palette className="w-3.5 h-3.5 text-pink-400" />
+              <span className="hidden sm:inline">Theme</span>
+              <span className="px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 text-[10px] font-mono capitalize">
+                {activeTheme}
+              </span>
+            </button>
 
             {/* Global Settings & Cloud Sync Control Button */}
             <button
@@ -498,6 +534,14 @@ export default function App() {
         user={user}
         recordingsCount={recordings.length}
         onManualSyncNow={handleManualSyncNow}
+      />
+
+      {/* 5 Distinct UI Theme Variations Modal */}
+      <ThemeSettingsModal
+        isOpen={isThemeModalOpen}
+        activeTheme={activeTheme}
+        onSelectTheme={handleSelectTheme}
+        onClose={() => setIsThemeModalOpen(false)}
       />
     </div>
   );
