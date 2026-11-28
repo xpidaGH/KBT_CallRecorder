@@ -9,8 +9,7 @@ on:
 
 jobs:
   pre-check:
-    # WarpBuild Linux (or swap to: namespace-profile-linux-x86-64)
-    runs-on: warp-ubuntu-latest-x64-2x
+    runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
       source_hash: ${{ steps.check.outputs.source_hash }}
@@ -40,17 +39,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os_name: 'macos'
-            # WarpBuild macOS (or swap to: namespace-profile-macos-arm64)
-            platform: 'warp-macos-latest-arm64-6x'
+          - platform: 'macos-latest'
             args: '--target universal-apple-darwin'
-          - os_name: 'windows'
-            # WarpBuild Windows (or swap to: namespace-profile-windows-x86-64)
-            platform: 'warp-windows-latest-x64-4x'
+          - platform: 'windows-latest'
             args: ''
-          - os_name: 'ubuntu'
-            # WarpBuild Ubuntu (or swap to: namespace-profile-linux-x86-64)
-            platform: 'warp-ubuntu-latest-x64-4x'
+          - platform: 'ubuntu-latest'
             args: ''
 
     runs-on: ${{ matrix.platform }}
@@ -62,30 +55,30 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 'lts/*'
-          cache: 'npm'
 
       - name: Install Frontend Dependencies
-        run: npm ci
+        run: npm install
 
-      # Android SDK Setup (Runs on Ubuntu runner)
+      # Android SDK Setup (Only needed on Linux runner to build .apk / .aab)
       - name: Setup Java JDK & Android SDK
-        if: matrix.os_name == 'ubuntu'
+        if: matrix.platform == 'ubuntu-latest'
         uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '21'
 
       - name: Setup Android SDK
-        if: matrix.os_name == 'ubuntu'
+        if: matrix.platform == 'ubuntu-latest'
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
 
       # Rust setup required for Tauri
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.os_name == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust Cache
         uses: swatinem/rust-cache@v2
@@ -94,7 +87,7 @@ jobs:
 
       # Install Linux native dependencies for Tauri & PipeWire
       - name: Install Linux Build Dependencies
-        if: matrix.os_name == 'ubuntu'
+        if: matrix.platform == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -114,14 +107,14 @@ jobs:
       - name: Build Web Application
         run: npm run build
 
-      # TAURI DESKTOP BUILD STEP
+      # TAURI DESKTOP BUILD STEP (Local test build without publishing a GitHub Release)
       - name: Build Tauri Desktop Application
-        run: npx tauri build ${{ matrix.args }}
+        run: npx --yes @tauri-apps/cli build ${{ matrix.args }}
 
       - name: Upload Tauri Desktop Test Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: tauri-desktop-${{ matrix.os_name }}-latest
+          name: tauri-desktop-${{ matrix.platform }}
           path: |
             src-tauri/target/**/release/bundle/dmg/*.dmg
             src-tauri/target/**/release/bundle/macos/*.app
@@ -131,9 +124,9 @@ jobs:
             src-tauri/target/**/release/bundle/appimage/*.AppImage
           retention-days: 7
 
-      # CAPACITOR ANDROID BUILD STEP (Runs on Ubuntu Runner)
+      # CAPACITOR ANDROID BUILD STEP (Runs on Linux Runner)
       - name: Build Android via Capacitor
-        if: matrix.os_name == 'ubuntu'
+        if: matrix.platform == 'ubuntu-latest'
         run: |
           npx cap sync android
           cd android
@@ -141,7 +134,7 @@ jobs:
           ./gradlew assembleDebug
 
       - name: Upload Android Test APK
-        if: matrix.os_name == 'ubuntu'
+        if: matrix.platform == 'ubuntu-latest'
         uses: actions/upload-artifact@v4
         with:
           name: android-local-test-apk
@@ -154,8 +147,7 @@ jobs:
   build-ios:
     needs: pre-check
     if: needs.pre-check.outputs.should_run == 'true'
-    # WarpBuild macOS (or swap to: namespace-profile-macos-arm64)
-    runs-on: warp-macos-latest-arm64-6x
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -164,10 +156,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 'lts/*'
-          cache: 'npm'
 
-      - name: Install Dependencies
-        run: npm ci
+      - name: Install Frontend Dependencies
+        run: npm install
 
       - name: Build Web Application
         run: npm run build
