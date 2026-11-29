@@ -89,12 +89,14 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
   const [channelMode, setChannelMode] = useState<'stereo' | 'local-only' | 'remote-only'>('stereo');
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
 
-  // Search & Filter State (Real-Time Search Bar & Tag/Date Filters)
+  // Search & Filter State (Real-Time Search Bar & Contact/Date/Tag Filters)
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchScope, setSearchScope] = useState<'all' | 'name' | 'date' | 'tags'>('all');
   const [selectedAppFilter, setSelectedAppFilter] = useState<string>('all');
   const [selectedFormatFilter, setSelectedFormatFilter] = useState<string>('all');
   const [selectedTagFilters, setSelectedTagFilters] = useState<string[]>([]);
   const [selectedDateFilter, setSelectedDateFilter] = useState<'all' | 'today' | 'yesterday' | 'older'>('all');
+  const [selectedExactDate, setSelectedExactDate] = useState<string>('');
 
   // Local tag mapping for real-time reactivity
   const [localTagsMap, setLocalTagsMap] = useState<Record<string, string[]>>({});
@@ -134,14 +136,15 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
   } | null>(null);
   const [vaultViewMode, setVaultViewMode] = useState<'table' | 'chips'>('table');
 
-  // Individual Export state & toast feedback
+  // Individual & Batch Export state & toast feedback
   const [downloadingTarget, setDownloadingTarget] = useState<string | null>(null);
   const [downloadToast, setDownloadToast] = useState<{
     id: string;
     filename: string;
-    format: 'WAV' | 'MP3';
+    format: 'WAV' | 'MP3' | 'ZIP';
     callerName: string;
     sizeEstimate: string;
+    subtitle?: string;
   } | null>(null);
 
   // Comparative A/B Playback & Waveform Overlay State
@@ -157,7 +160,76 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
     }
   };
 
-  // Filter recordings in real-time based on query, date, tags, app, and format
+  // Classify record timestamp into Today / Yesterday / Older buckets accurately
+  const getRecordDateBucket = (timestamp?: string): 'today' | 'yesterday' | 'older' => {
+    const ts = (timestamp || '').trim();
+    const lowerTs = ts.toLowerCase();
+    if (!lowerTs) return 'older';
+    if (lowerTs.includes('yesterday')) return 'yesterday';
+    if (lowerTs.includes('today')) return 'today';
+
+    const now = new Date();
+    const todayLocaleDate = now.toLocaleDateString();
+    const todayShortMonthDay = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }).toLowerCase();
+    // Matches today's locale date or time-only strings emitted by RecForgeRecorder (e.g. "05:27 PM")
+    if (
+      ts.includes(todayLocaleDate) ||
+      lowerTs.includes(todayShortMonthDay) ||
+      /^\d{1,2}:\d{2}(\s?(am|pm))?$/i.test(ts)
+    ) {
+      return 'today';
+    }
+
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    const yesterdayLocaleDate = yesterday.toLocaleDateString();
+    const yesterdayShortMonthDay = yesterday.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }).toLowerCase();
+    if (ts.includes(yesterdayLocaleDate) || lowerTs.includes(yesterdayShortMonthDay)) {
+      return 'yesterday';
+    }
+
+    return 'older';
+  };
+
+  // Match YYYY-MM-DD exact date against relative/formatted record timestamps (e.g. "Today", "Oct 14, 11:10 AM", "11/28/2026")
+  const matchesExactCalendarDate = (timestamp: string | undefined, isoDate: string): boolean => {
+    if (!isoDate) return true;
+    const [yearStr, monthStr, dayStr] = isoDate.split('-');
+    if (!yearStr || !monthStr || !dayStr) return true;
+    const year = Number(yearStr);
+    const monthIdx = Number(monthStr) - 1;
+    const day = Number(dayStr);
+    const targetDate = new Date(year, monthIdx, day);
+    const ts = (timestamp || '').trim();
+    const lowerTs = ts.toLowerCase();
+
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const targetStart = targetDate.getTime();
+    const dayDiff = Math.round((todayStart - targetStart) / (1000 * 60 * 60 * 24));
+
+    if (dayDiff === 0 && getRecordDateBucket(ts) === 'today') return true;
+    if (dayDiff === 1 && getRecordDateBucket(ts) === 'yesterday') return true;
+
+    const monthShort = targetDate.toLocaleDateString('en-US', { month: 'short' }).toLowerCase();
+    const monthLong = targetDate.toLocaleDateString('en-US', { month: 'long' }).toLowerCase();
+    const localeStr = targetDate.toLocaleDateString().toLowerCase();
+    const paddedMonthDay = `${monthStr}/${dayStr}`;
+    const unpaddedMonthDay = `${Number(monthStr)}/${day}`;
+
+    return (
+      lowerTs.includes(isoDate) ||
+      lowerTs.includes(localeStr) ||
+      lowerTs.includes(`${monthShort} ${day}`) ||
+      lowerTs.includes(`${monthShort} ${dayStr}`) ||
+      lowerTs.includes(`${monthLong} ${day}`) ||
+      lowerTs.includes(`${monthLong} ${dayStr}`) ||
+      lowerTs.includes(paddedMonthDay) ||
+      lowerTs.includes(unpaddedMonthDay)
+    );
+  };
+
+  // Filter recordings in real-time based on query, scope, date, tags, app, and format
   const filteredRecords = useMemo(() => {
     return records.filter((r) => {
       // Platform filter
@@ -168,18 +240,15 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
       if (selectedFormatFilter !== 'all' && (r.audioFormat || (r.id.startsWith('RF2') ? 'wav' : 'opus')) !== selectedFormatFilter) {
         return false;
       }
-      // Date filter
+      // Date bucket filter
       if (selectedDateFilter !== 'all') {
-        const lowerTs = (r.timestamp || '').toLowerCase();
-        if (selectedDateFilter === 'today' && !lowerTs.includes('today')) {
+        if (getRecordDateBucket(r.timestamp) !== selectedDateFilter) {
           return false;
         }
-        if (selectedDateFilter === 'yesterday' && !lowerTs.includes('yesterday')) {
-          return false;
-        }
-        if (selectedDateFilter === 'older' && (lowerTs.includes('today') || lowerTs.includes('yesterday'))) {
-          return false;
-        }
+      }
+      // Specific calendar date filter
+      if (selectedExactDate && !matchesExactCalendarDate(r.timestamp, selectedExactDate)) {
+        return false;
       }
       // Multi-select Tag filter
       const rTags = localTagsMap[r.id] || r.tags || [];
@@ -191,29 +260,62 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
           return false;
         }
       }
-      // Real-time search query matching Name, Date, Tags, Number, App, Transcript
+      // Real-time search query matching Contact Name, Date, Tags (and extended fields in 'all' scope)
       if (searchQuery.trim()) {
-        const rawQ = searchQuery.toLowerCase().trim();
-        const q = rawQ.startsWith('#') ? rawQ.slice(1) : rawQ;
-        const matchesName = r.callerName.toLowerCase().includes(q);
-        const matchesNumber = r.callerNumber.toLowerCase().includes(q);
-        const matchesDate = (r.timestamp || '').toLowerCase().includes(rawQ) || (r.timestamp || '').toLowerCase().includes(q);
-        const matchesTags = rTags.some((t) => t.toLowerCase().includes(q));
-        const matchesApp = r.appType.toLowerCase().includes(q);
-        const matchesId = r.id.toLowerCase().includes(q);
-        const matchesRegion =
-          r.geolocation?.regionName?.toLowerCase().includes(q) ||
-          r.geolocation?.region?.toLowerCase().includes(q);
-        const matchesTranscript = r.transcript?.some(
-          (t) => t.text.toLowerCase().includes(q) || t.speaker.toLowerCase().includes(q)
-        );
-        if (!matchesName && !matchesNumber && !matchesDate && !matchesTags && !matchesApp && !matchesId && !matchesRegion && !matchesTranscript) {
+        const tokens = searchQuery.toLowerCase().trim().split(/\s+/).filter(Boolean);
+        const matchesToken = (rawToken: string): boolean => {
+          let tokenScope = searchScope;
+          let term = rawToken;
+
+          if (rawToken.startsWith('name:') || rawToken.startsWith('contact:')) {
+            tokenScope = 'name';
+            term = rawToken.split(':').slice(1).join(':');
+          } else if (rawToken.startsWith('date:')) {
+            tokenScope = 'date';
+            term = rawToken.split(':').slice(1).join(':');
+          } else if (rawToken.startsWith('tag:') || rawToken.startsWith('#')) {
+            tokenScope = 'tags';
+            term = rawToken.startsWith('#') ? rawToken.slice(1) : rawToken.split(':').slice(1).join(':');
+          }
+
+          if (!term) return true;
+
+          const matchesName =
+            r.callerName.toLowerCase().includes(term) ||
+            r.callerNumber.toLowerCase().includes(term);
+          const matchesDate = (r.timestamp || '').toLowerCase().includes(term);
+          const matchesTags = rTags.some((t) => t.toLowerCase().includes(term));
+
+          if (tokenScope === 'name') return matchesName;
+          if (tokenScope === 'date') return matchesDate;
+          if (tokenScope === 'tags') return matchesTags;
+
+          const matchesApp = r.appType.toLowerCase().includes(term);
+          const matchesId = r.id.toLowerCase().includes(term);
+          const matchesRegion =
+            r.geolocation?.regionName?.toLowerCase().includes(term) ||
+            r.geolocation?.region?.toLowerCase().includes(term);
+          const matchesTranscript = r.transcript?.some(
+            (t) => t.text.toLowerCase().includes(term) || t.speaker.toLowerCase().includes(term)
+          );
+          return Boolean(
+            matchesName ||
+            matchesDate ||
+            matchesTags ||
+            matchesApp ||
+            matchesId ||
+            matchesRegion ||
+            matchesTranscript
+          );
+        };
+
+        if (!tokens.every(matchesToken)) {
           return false;
         }
       }
       return true;
     });
-  }, [records, searchQuery, selectedAppFilter, selectedFormatFilter, selectedTagFilters, selectedDateFilter, localTagsMap]);
+  }, [records, searchQuery, searchScope, selectedAppFilter, selectedFormatFilter, selectedTagFilters, selectedDateFilter, selectedExactDate, localTagsMap]);
 
   const activeRecord =
     filteredRecords.find((r) => r.id === selectedRecordId) ||
@@ -485,12 +587,19 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
     }
   };
 
-  // Execute Batch Export to ZIP
-  const handleBatchExportZip = async (format: 'wav' | 'mp3' | 'both') => {
-    const targetRecords = filteredRecords.filter((r) =>
-      selectedRecordIds.size > 0 ? selectedRecordIds.has(r.id) : true
-    );
-    if (targetRecords.length === 0) return;
+  // Execute Batch Export to ZIP (audio files + JSON/CSV metadata)
+  const handleBatchExportZip = async (format: 'wav' | 'mp3' | 'both', selectedOnly: boolean = false) => {
+    const baseRecords = selectedOnly
+      ? records.filter((r) => selectedRecordIds.has(r.id))
+      : filteredRecords.filter((r) => (selectedRecordIds.size > 0 ? selectedRecordIds.has(r.id) : true));
+
+    if (baseRecords.length === 0) return;
+
+    // Ensure latest live tags from localTagsMap are reflected in exported metadata
+    const targetRecords = baseRecords.map((r) => ({
+      ...r,
+      tags: getRecordTags(r),
+    }));
 
     setIsExportingBatch(true);
     setBatchProgressPct(10);
@@ -503,10 +612,21 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
           setBatchStatusText(text);
         }
       );
-      triggerFileDownload(
-        zipBlob,
-        `KBT_Batch_Recordings_${targetRecords.length}_calls_${format.toUpperCase()}.zip`
-      );
+      const zipFilename = selectedOnly
+        ? `KBT_Selected_Recordings_${targetRecords.length}_calls_${format.toUpperCase()}.zip`
+        : `KBT_Batch_Recordings_${targetRecords.length}_calls_${format.toUpperCase()}.zip`;
+      triggerFileDownload(zipBlob, zipFilename);
+
+      const sizeMb = (zipBlob.size / (1024 * 1024)).toFixed(2);
+      setDownloadToast({
+        id: `zip-${Date.now()}`,
+        filename: zipFilename,
+        format: 'ZIP',
+        callerName: `${targetRecords.length} Recording${targetRecords.length === 1 ? '' : 's'}`,
+        sizeEstimate: `${sizeMb} MB`,
+        subtitle: `Includes ${format === 'both' ? 'WAV + MP3 audio' : `${format.toUpperCase()} audio`}, JSON certificates & CSV metadata`,
+      });
+      setTimeout(() => setDownloadToast(null), 6000);
     } catch (err: any) {
       console.error('Batch export failed:', err);
       alert('Batch export error: ' + (err.message || 'Failed to create ZIP'));
@@ -576,19 +696,34 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
       {/* 🔍 REAL-TIME SEARCH & VAULT FILTER BAR */}
       <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-4">
         {/* Top Search Input Row */}
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative flex-1 min-w-[280px]">
               <Search className="w-4 h-4 text-purple-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
+                aria-label="Search vault recordings by contact name, date, or tags"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search recordings by caller name, date, or tags (e.g. Elena, Today, Oct 14, #Work, Urgent)..."
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && searchQuery) {
+                    setSearchQuery('');
+                  }
+                }}
+                placeholder={
+                  searchScope === 'name'
+                    ? 'Search by contact name or phone number (e.g. Elena Rostova, Marcus, +44)...'
+                    : searchScope === 'date'
+                    ? 'Search by date or time (e.g. Today, Yesterday, Oct 14, 09:24 AM)...'
+                    : searchScope === 'tags'
+                    ? 'Search by tag (e.g. Work, Urgent, Legal, Client, Follow-up)...'
+                    : 'Search recordings by contact name, date, or tags (e.g. Elena, Oct 14, #Work, Urgent)...'
+                }
                 className="w-full pl-9 pr-9 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500/50 transition-all font-sans"
               />
               {searchQuery && (
                 <button
+                  type="button"
                   onClick={() => setSearchQuery('')}
                   className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
                   title="Clear search"
@@ -596,6 +731,33 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
+            </div>
+
+            {/* Search Scope Switcher (All / Contact Name / Date / Tags) */}
+            <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-[11px] font-medium">
+              {[
+                { id: 'all', label: 'All Fields' },
+                { id: 'name', label: 'Contact Name' },
+                { id: 'date', label: 'Date' },
+                { id: 'tags', label: 'Tags' },
+              ].map((sc) => {
+                const isActive = searchScope === sc.id;
+                return (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    onClick={() => setSearchScope(sc.id as any)}
+                    className={`px-2.5 py-1.5 rounded-lg transition-all whitespace-nowrap ${
+                      isActive
+                        ? 'bg-purple-600 text-white font-bold shadow-sm shadow-purple-600/30'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                    }`}
+                    title={`Restrict search bar matching to ${sc.label}`}
+                  >
+                    {sc.label}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="flex items-center gap-2">
@@ -669,59 +831,100 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
 
           {/* Quick Search Suggestion Pills */}
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-            <span className="font-mono text-slate-500">Quick suggestions:</span>
+            <span className="font-mono text-slate-500">Quick search:</span>
             {[
-              { label: 'Elena Rostova', type: 'name' },
-              { label: 'Dr. Marcus Vance', type: 'name' },
-              { label: 'Today', type: 'date' },
-              { label: 'Yesterday', type: 'date' },
-              { label: '#Work', type: 'tag' },
-              { label: '#Urgent', type: 'tag' },
-              { label: '#Legal', type: 'tag' }
+              { label: 'Elena Rostova', query: 'Elena Rostova', scope: 'name' as const },
+              { label: 'Dr. Marcus Vance', query: 'Dr. Marcus Vance', scope: 'name' as const },
+              { label: 'Oct 14', query: 'Oct 14', scope: 'date' as const },
+              { label: 'Today', query: 'Today', scope: 'date' as const },
+              { label: '#Work', query: 'Work', scope: 'tags' as const },
+              { label: '#Urgent', query: 'Urgent', scope: 'tags' as const },
+              { label: '#Legal', query: 'Legal', scope: 'tags' as const }
             ].map((s) => (
               <button
                 key={s.label}
-                onClick={() => setSearchQuery(s.label.replace(/^#/, ''))}
+                type="button"
+                onClick={() => {
+                  setSearchScope(s.scope);
+                  setSearchQuery(s.query);
+                }}
                 className="px-2 py-0.5 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800/80 text-slate-400 hover:text-purple-300 transition-colors font-mono text-[10px]"
               >
                 {s.label}
               </button>
             ))}
+            <span className="text-[10px] text-slate-500 ml-1 hidden md:inline">
+              Tip: Combine terms (e.g. &quot;Elena Urgent&quot;) or use prefixes like <code className="text-purple-300">name:</code> <code className="text-emerald-300">date:</code> <code className="text-cyan-300">#tag</code>
+            </span>
           </div>
         </div>
 
         {/* 📅 Date-Based Filter Strip */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/60 text-xs">
-          <span className="text-slate-400 text-[11px] font-mono mr-1 flex items-center gap-1">
-            <Calendar className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Date:</span>
-          </span>
-          {[
-            { id: 'all', label: 'All Dates', count: records.length },
-            { id: 'today', label: 'Today', count: records.filter((r) => (r.timestamp || '').toLowerCase().includes('today')).length },
-            { id: 'yesterday', label: 'Yesterday', count: records.filter((r) => (r.timestamp || '').toLowerCase().includes('yesterday')).length },
-            { id: 'older', label: 'Older / Archived', count: records.filter((r) => !(r.timestamp || '').toLowerCase().includes('today') && !(r.timestamp || '').toLowerCase().includes('yesterday')).length },
-          ].map((d) => {
-            const isSel = selectedDateFilter === d.id;
-            return (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/60 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-slate-400 text-[11px] font-mono mr-1 flex items-center gap-1">
+              <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Date:</span>
+            </span>
+            {[
+              { id: 'all', label: 'All Dates', count: records.length },
+              { id: 'today', label: 'Today', count: records.filter((r) => getRecordDateBucket(r.timestamp) === 'today').length },
+              { id: 'yesterday', label: 'Yesterday', count: records.filter((r) => getRecordDateBucket(r.timestamp) === 'yesterday').length },
+              { id: 'older', label: 'Older / Archived', count: records.filter((r) => getRecordDateBucket(r.timestamp) === 'older').length },
+            ].map((d) => {
+              const isSel = selectedDateFilter === d.id && !selectedExactDate;
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedDateFilter(d.id as any);
+                    setSelectedExactDate('');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 border ${
+                    isSel
+                      ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm shadow-emerald-600/30 font-bold'
+                      : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  <span>{d.label}</span>
+                  <span className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono ${
+                    isSel ? 'bg-black/30 text-emerald-200' : 'bg-slate-800 text-slate-500'
+                  }`}>
+                    {d.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Exact Calendar Date Filter Input */}
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="vault-exact-date" className="text-[11px] font-mono text-slate-400">
+              Exact Date:
+            </label>
+            <input
+              id="vault-exact-date"
+              type="date"
+              value={selectedExactDate}
+              onChange={(e) => {
+                setSelectedExactDate(e.target.value);
+                if (e.target.value) setSelectedDateFilter('all');
+              }}
+              className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-emerald-500 [color-scheme:dark]"
+              title="Filter recordings by a specific calendar date"
+            />
+            {selectedExactDate && (
               <button
-                key={d.id}
-                onClick={() => setSelectedDateFilter(d.id as any)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 border ${
-                  isSel
-                    ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm shadow-emerald-600/30 font-bold'
-                    : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-slate-200'
-                }`}
+                type="button"
+                onClick={() => setSelectedExactDate('')}
+                className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors"
+                title="Clear exact date filter"
               >
-                <span>{d.label}</span>
-                <span className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono ${
-                  isSel ? 'bg-black/30 text-emerald-200' : 'bg-slate-800 text-slate-500'
-                }`}>
-                  {d.count}
-                </span>
+                <X className="w-3 h-3" />
               </button>
-            );
-          })}
+            )}
+          </div>
         </div>
 
         {/* 🏷️ Tag-Based Filter Strip (Multi-Select) */}
@@ -849,7 +1052,7 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
         </div>
 
         {/* Results Counter & Active Filter Status Bar */}
-        {(searchQuery || selectedAppFilter !== 'all' || selectedFormatFilter !== 'all' || selectedTagFilters.length > 0 || selectedDateFilter !== 'all') && (
+        {(searchQuery || searchScope !== 'all' || selectedAppFilter !== 'all' || selectedFormatFilter !== 'all' || selectedTagFilters.length > 0 || selectedDateFilter !== 'all' || selectedExactDate) && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 bg-slate-950/60 p-2.5 rounded-xl border border-slate-800/90 animate-fadeIn">
             <div className="flex flex-wrap items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
@@ -861,15 +1064,22 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
               {/* Active Filter Chips */}
               {searchQuery && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-950 text-purple-300 border border-purple-500/40 text-[11px]">
-                  <span>query: &quot;{searchQuery}&quot;</span>
-                  <button onClick={() => setSearchQuery('')} className="hover:text-white">×</button>
+                  <span>{searchScope === 'all' ? 'query' : searchScope}: &quot;{searchQuery}&quot;</span>
+                  <button type="button" onClick={() => setSearchQuery('')} className="hover:text-white">×</button>
                 </span>
               )}
 
               {selectedDateFilter !== 'all' && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-950 text-emerald-300 border border-emerald-500/40 text-[11px]">
                   <span>date: {selectedDateFilter}</span>
-                  <button onClick={() => setSelectedDateFilter('all')} className="hover:text-white">×</button>
+                  <button type="button" onClick={() => setSelectedDateFilter('all')} className="hover:text-white">×</button>
+                </span>
+              )}
+
+              {selectedExactDate && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-950 text-emerald-300 border border-emerald-500/40 text-[11px]">
+                  <span>on: {selectedExactDate}</span>
+                  <button type="button" onClick={() => setSelectedExactDate('')} className="hover:text-white">×</button>
                 </span>
               )}
 
@@ -877,6 +1087,7 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
                 <span key={t} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-200 border border-purple-500/40 text-[11px]">
                   <span>#{t}</span>
                   <button
+                    type="button"
                     onClick={() => setSelectedTagFilters((prev) => prev.filter((item) => item !== t))}
                     className="hover:text-white"
                   >
@@ -887,12 +1098,15 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
             </div>
 
             <button
+              type="button"
               onClick={() => {
                 setSearchQuery('');
+                setSearchScope('all');
                 setSelectedAppFilter('all');
                 setSelectedFormatFilter('all');
                 setSelectedTagFilters([]);
                 setSelectedDateFilter('all');
+                setSelectedExactDate('');
               }}
               className="text-purple-400 hover:text-purple-300 font-bold underline text-xs ml-auto transition-colors"
             >
@@ -962,31 +1176,59 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
 
           <div className="h-5 w-px bg-slate-700/60 hidden sm:block mx-0.5" />
 
+          {/* 📦 Dedicated Export Selected Recordings as ZIP (Audio + Metadata) Button */}
           <button
+            type="button"
+            onClick={() => handleBatchExportZip('both', true)}
+            disabled={selectedRecordIds.size === 0 || isExportingBatch}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-40 disabled:hover:from-emerald-600 disabled:hover:to-teal-600 text-white text-xs font-bold shadow-md shadow-emerald-600/30 transition-all active:scale-95"
+            title={
+              selectedRecordIds.size > 0
+                ? `Export ${selectedRecordIds.size} selected recording(s) as a ZIP archive with WAV/MP3 audio files, JSON compliance certificates, and CSV metadata`
+                : 'Select one or more recordings using the checkboxes below to export as a ZIP package'
+            }
+          >
+            {isExportingBatch ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FolderArchive className="w-3.5 h-3.5" />
+            )}
+            <span>Export Selected ZIP</span>
+            {selectedRecordIds.size > 0 && (
+              <span className="px-1.5 py-0.2 rounded bg-black/30 text-emerald-100 font-mono text-[10px]">
+                {selectedRecordIds.size}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => handleBatchExportZip('wav')}
             disabled={isExportingBatch || filteredRecords.length === 0}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-purple-600/30 transition-all active:scale-95"
-            title="Download selected recordings as 16-bit WAV files in a single ZIP"
+            title="Download selected or filtered recordings as 16-bit WAV audio files + metadata in a ZIP"
           >
             {isExportingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Archive className="w-3.5 h-3.5" />}
             <span>Bulk ZIP (WAV)</span>
           </button>
 
           <button
+            type="button"
             onClick={() => handleBatchExportZip('mp3')}
             disabled={isExportingBatch || filteredRecords.length === 0}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-indigo-600/30 transition-all active:scale-95"
-            title="Download selected recordings as MP3 files with ID3 metadata in a single ZIP"
+            title="Download selected or filtered recordings as MP3 audio files + metadata in a ZIP"
           >
             {isExportingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
             <span>Bulk ZIP (MP3)</span>
           </button>
 
           <button
+            type="button"
             onClick={() => handleBatchExportZip('both')}
             disabled={isExportingBatch || filteredRecords.length === 0}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-emerald-600/30 transition-all active:scale-95"
-            title="Download complete archive containing both WAV & MP3 formats, audit certificates, and BATCH_EXPORT_MANIFEST.json"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-emerald-300 text-xs font-bold border border-emerald-500/40 transition-all active:scale-95"
+            title="Download complete archive containing both WAV & MP3 formats, metadata JSON/CSV, and BATCH_EXPORT_MANIFEST.json"
           >
             {isExportingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderArchive className="w-3.5 h-3.5" />}
             <span>Full Bundle</span>
@@ -1141,12 +1383,15 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
             Try adjusting your search query or reset the platform/format filters.
           </p>
           <button
+            type="button"
             onClick={() => {
               setSearchQuery('');
+              setSearchScope('all');
               setSelectedAppFilter('all');
               setSelectedFormatFilter('all');
               setSelectedTagFilters([]);
               setSelectedDateFilter('all');
+              setSelectedExactDate('');
             }}
             className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-colors inline-block"
           >
@@ -1983,7 +2228,7 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
           </div>
           <div className="min-w-0">
             <div className="text-xs font-bold text-white flex items-center gap-2">
-              <span>Recording Downloaded</span>
+              <span>{downloadToast.format === 'ZIP' ? `ZIP Archive Exported (${downloadToast.callerName})` : 'Recording Downloaded'}</span>
               <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-mono font-bold">
                 .{downloadToast.format}
               </span>
@@ -1992,6 +2237,11 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
             <p className="text-[11px] text-slate-300 font-mono truncate max-w-xs mt-0.5">
               {downloadToast.filename}
             </p>
+            {downloadToast.subtitle && (
+              <p className="text-[10px] text-emerald-300/90 mt-0.5">
+                {downloadToast.subtitle}
+              </p>
+            )}
           </div>
           <button
             onClick={() => setDownloadToast(null)}

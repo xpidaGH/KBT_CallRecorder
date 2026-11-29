@@ -217,6 +217,49 @@ export async function exportBatchRecordingsZip(
 
   folder.file('BATCH_EXPORT_MANIFEST.json', JSON.stringify(summary, null, 2));
 
+  // Build CSV summary spreadsheet of recording metadata
+  const csvHeaders = [
+    'ID',
+    'Caller Name',
+    'Caller Number',
+    'Platform',
+    'Direction',
+    'Duration (s)',
+    'Timestamp',
+    'Audio Format',
+    'Encryption',
+    'Compliance Mode',
+    '1400Hz Beeps',
+    'Tags',
+    'Region',
+    'SHA-256 Checksum'
+  ];
+  const escapeCsv = (val: string | number | undefined) => {
+    const str = String(val ?? '');
+    return `"${str.replace(/"/g, '""')}"`;
+  };
+  const csvRows = records.map((r) =>
+    [
+      r.id,
+      r.callerName,
+      r.callerNumber,
+      r.appType,
+      r.callDirection || 'incoming',
+      r.durationSeconds,
+      r.timestamp,
+      r.audioFormat || (r.id.startsWith('RF2') ? 'wav' : 'opus'),
+      r.encryptionStatus || 'aes256',
+      r.complianceMode,
+      r.beepsInjected,
+      (r.tags || []).join('; '),
+      r.geolocation?.regionName || r.geolocation?.region || 'San Francisco, CA',
+      r.sha256Checksum
+    ]
+      .map(escapeCsv)
+      .join(',')
+  );
+  folder.file('RECORDINGS_METADATA.csv', [csvHeaders.join(','), ...csvRows].join('\n'));
+
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
     if (onProgress) {
@@ -234,7 +277,7 @@ export async function exportBatchRecordingsZip(
     // Add audio file(s)
     if (format === 'wav' || format === 'both') {
       const wavBlob = encodePcmToWav(pcm);
-      folder.file(`${baseFilename}.wav`, wavBlob);
+      folder.file(`audio/${baseFilename}.wav`, wavBlob);
     }
 
     if (format === 'mp3' || format === 'both') {
@@ -245,17 +288,19 @@ export async function exportBatchRecordingsZip(
         comment: `SHA256: ${rec.sha256Checksum}`,
         geolocation: rec.geolocation ? `${rec.geolocation.latitude.toFixed(6)}, ${rec.geolocation.longitude.toFixed(6)}` : undefined,
       });
-      folder.file(`${baseFilename}.mp3`, mp3Blob);
+      folder.file(`audio/${baseFilename}.mp3`, mp3Blob);
     }
 
-    // Add detailed per-call compliance metadata certificate
+    // Add detailed per-call compliance & recording metadata JSON
     const cert = {
       recordId: rec.id,
       callerName: rec.callerName,
       callerNumber: rec.callerNumber,
       platform: rec.appType,
+      callDirection: rec.callDirection || 'incoming',
       durationSeconds: rec.durationSeconds,
       timestamp: rec.timestamp,
+      audioFormat: rec.audioFormat || (rec.id.startsWith('RF2') ? 'wav' : 'opus'),
       tags: rec.tags || [],
       compliance: {
         mode: rec.complianceMode,
@@ -273,7 +318,7 @@ export async function exportBatchRecordingsZip(
       transcript: rec.transcript,
     };
 
-    folder.file(`${baseFilename}_compliance_cert.json`, JSON.stringify(cert, null, 2));
+    folder.file(`metadata/${baseFilename}_metadata.json`, JSON.stringify(cert, null, 2));
   }
 
   if (onProgress) {
