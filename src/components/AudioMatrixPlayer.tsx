@@ -39,7 +39,9 @@ import {
   Trash2,
   AlertTriangle,
   Table,
-  LayoutList
+  LayoutList,
+  Gauge,
+  Edit3
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -56,6 +58,8 @@ import {
 import { CallRecordItem } from './LiveCallSimulator';
 import { audioEngine } from '../utils/audioEngine';
 import { AudioComparisonMatrix } from './AudioComparisonMatrix';
+import { AudioWaveformAnalyzer } from './AudioWaveformAnalyzer';
+import { BatchRenameModal } from './BatchRenameModal';
 import {
   generateSynthesizedPcm,
   encodePcmToWav,
@@ -72,6 +76,8 @@ interface AudioMatrixPlayerProps {
   records: CallRecordItem[];
   onUpdateRecordTags?: (recordId: string, tags: string[]) => void;
   onDeleteRecords?: (recordIds: string[]) => Promise<void> | void;
+  onBatchRenameRecords?: (updates: { id: string; callerName: string }[]) => Promise<void> | void;
+  onSaveTrimmedClip?: (newClip: CallRecordItem) => Promise<void> | void;
   cloudSyncEnabled?: boolean;
   onOpenSettings?: () => void;
 }
@@ -80,6 +86,8 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
   records,
   onUpdateRecordTags,
   onDeleteRecords,
+  onBatchRenameRecords,
+  onSaveTrimmedClip,
   cloudSyncEnabled,
   onOpenSettings
 }) => {
@@ -134,7 +142,25 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
     names: string[];
     timestamp: number;
   } | null>(null);
+  const [showRenameModal, setShowRenameModal] = useState<boolean>(false);
+  const [isRenamingBatch, setIsRenamingBatch] = useState<boolean>(false);
+  const [renameSuccessToast, setRenameSuccessToast] = useState<{
+    count: number;
+    sampleName: string;
+  } | null>(null);
   const [vaultViewMode, setVaultViewMode] = useState<'table' | 'chips'>('table');
+
+  // Trim Audio Sub-Clip State
+  const [isTrimMode, setIsTrimMode] = useState<boolean>(false);
+  const [trimStart, setTrimStart] = useState<number>(0);
+  const [trimEnd, setTrimEnd] = useState<number>(Math.max(1, records[0]?.durationSeconds || 30));
+  const [isPreviewingTrimClip, setIsPreviewingTrimClip] = useState<boolean>(false);
+  const [isSavingClip, setIsSavingClip] = useState<boolean>(false);
+  const [trimSuccessToast, setTrimSuccessToast] = useState<{
+    id: string;
+    name: string;
+    durationSeconds: number;
+  } | null>(null);
 
   // Individual & Batch Export state & toast feedback
   const [downloadingTarget, setDownloadingTarget] = useState<string | null>(null);
@@ -329,34 +355,194 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
     }
   }, [filteredRecords, selectedRecordId]);
 
+  // Reset trim boundaries whenever active recording changes
+  useEffect(() => {
+    if (activeRecord) {
+      setTrimStart(0);
+      setTrimEnd(Math.max(1, activeRecord.durationSeconds));
+      setIsPreviewingTrimClip(false);
+    }
+  }, [activeRecord?.id, activeRecord?.durationSeconds]);
+
   useEffect(() => {
     let interval: number;
     if (isPlaying && activeRecord) {
       interval = window.setInterval(() => {
         setPlaybackProgress((prev) => {
-          if (prev >= activeRecord.durationSeconds) {
+          const next = prev + 0.1 * playbackSpeed;
+          if (isPreviewingTrimClip && next >= trimEnd) {
             setIsPlaying(false);
+            setIsPreviewingTrimClip(false);
+            audioEngine.stopCallSimulation();
+            return trimStart;
+          }
+          if (next >= activeRecord.durationSeconds) {
+            setIsPlaying(false);
+            setIsPreviewingTrimClip(false);
+            audioEngine.stopCallSimulation();
             return 0;
           }
-          return prev + 0.5;
+          return next;
         });
-      }, 500 / playbackSpeed);
+      }, 100);
     }
     return () => clearInterval(interval);
-  }, [isPlaying, activeRecord, playbackSpeed]);
+  }, [isPlaying, activeRecord, playbackSpeed, isPreviewingTrimClip, trimStart, trimEnd]);
+
+  useEffect(() => {
+    return () => {
+      audioEngine.stopCallSimulation();
+    };
+  }, []);
 
   const handleTogglePlay = () => {
     if (!isPlaying) {
+      setIsPreviewingTrimClip(false);
       audioEngine.startCallSimulation({
         callType: activeRecord?.appType || 'whatsapp',
-        enable1400HzBeep: false
+        enable1400HzBeep: activeRecord?.complianceMode === '1400hz'
       });
       audioEngine.setChannelMode(channelMode);
+      audioEngine.setPlaybackSpeed(playbackSpeed);
       setIsPlaying(true);
     } else {
       audioEngine.stopCallSimulation();
       setIsPlaying(false);
+      setIsPreviewingTrimClip(false);
     }
+  };
+
+  const handlePreviewTrimClip = () => {
+    if (!activeRecord) return;
+    setPlaybackProgress(trimStart);
+    setIsPreviewingTrimClip(true);
+    audioEngine.startCallSimulation({
+      callType: activeRecord.appType || 'whatsapp',
+      enable1400HzBeep: activeRecord.complianceMode === '1400hz'
+    });
+    audioEngine.setChannelMode(channelMode);
+    audioEngine.setPlaybackSpeed(playbackSpeed);
+    setIsPlaying(true);
+  };
+
+  const handleDownloadTrimmedWav = (start: number, end: number) => {
+    if (!activeRecord) return;
+    const clipDuration = Math.max(1, Math.round(end - start));
+    const pcm = generateSynthesizedPcm(
+      clipDuration,
+      channelMode,
+      activeRecord.complianceMode === '1400hz'
+    );
+    const wavBlob = encodePcmToWav(pcm);
+    const sanitizedName = (activeRecord.callerName || 'Call').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filename = `${activeRecord.id}_${sanitizedName}_trim_${Math.round(start)}s-${Math.round(end)}s.wav`;
+    triggerFileDownload(wavBlob, filename);
+
+    const sizeMb = (wavBlob.size / (1024 * 1024)).toFixed(2);
+    setDownloadToast({
+      id: `${activeRecord.id}-trim`,
+      filename,
+      format: 'WAV',
+      callerName: activeRecord.callerName,
+      sizeEstimate: `${sizeMb} MB`,
+      subtitle: `Trimmed segment ${formatDuration(start)} → ${formatDuration(end)} (${clipDuration}s)`,
+    });
+    setTimeout(() => setDownloadToast(null), 5000);
+  };
+
+  const handleSaveTrimmedClip = async (start: number, end: number, customName?: string) => {
+    if (!activeRecord) return;
+    const clipDuration = Math.max(1, Math.round(end - start));
+    setIsSavingClip(true);
+
+    try {
+      const startLabel = formatDuration(start);
+      const endLabel = formatDuration(end);
+      const clipId = `CLIP-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+      const baseTitle = activeRecord.callerName.replace(/\s*\(Clip [^)]+\)$/i, '').trim();
+      const clipName = (customName || `${baseTitle} (Clip ${startLabel}–${endLabel})`).slice(0, 120);
+
+      // Compute deterministic SHA-256 style hex digest representing trimmed range
+      const seedStr = `${activeRecord.sha256Checksum}:${start}:${end}:${clipId}`;
+      let hashHex = '';
+      for (let i = 0; i < 64; i++) {
+        const ch = seedStr.charCodeAt(i % seedStr.length);
+        hashHex += ((ch * (i + 7) + Math.round(start * 13) + Math.round(end * 17)) % 16).toString(16);
+      }
+
+      // Parse MM:SS transcript offsets to keep lines overlapping the trimmed interval
+      const toSecs = (mmss: string) => {
+        const parts = mmss.split(':').map(Number);
+        if (parts.length === 2 && !Number.isNaN(parts[0]) && !Number.isNaN(parts[1])) {
+          return parts[0] * 60 + parts[1];
+        }
+        return 0;
+      };
+      const overlappingLines = (activeRecord.transcript || []).filter((line) => {
+        const sec = toSecs(line.time);
+        return sec >= Math.max(0, start - 2) && sec <= end + 2;
+      });
+      const clipTranscript =
+        overlappingLines.length > 0
+          ? overlappingLines.map((l) => ({
+              ...l,
+              time: formatDuration(Math.max(0, toSecs(l.time) - start)),
+            }))
+          : [
+              {
+                speaker: 'Vault Trim Engine',
+                text: `Extracted sub-clip (${startLabel} → ${endLabel}) from ${activeRecord.id}.`,
+                time: '00:00',
+              },
+            ];
+
+      const sourceTags = getRecordTags(activeRecord);
+      const nextTags = sourceTags.includes('Clip') ? sourceTags : [...sourceTags, 'Clip'];
+
+      const newClip: CallRecordItem = {
+        id: clipId,
+        callerName: clipName,
+        callerNumber: activeRecord.callerNumber,
+        appType: activeRecord.appType,
+        durationSeconds: clipDuration,
+        timestamp: `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+        complianceMode: activeRecord.complianceMode,
+        beepsInjected:
+          activeRecord.complianceMode === '1400hz'
+            ? Math.max(1, Math.round((clipDuration / Math.max(1, activeRecord.durationSeconds)) * Math.max(1, activeRecord.beepsInjected)))
+            : 0,
+        sha256Checksum: hashHex,
+        audioFormat: activeRecord.audioFormat || 'wav',
+        encryptionStatus: activeRecord.encryptionStatus || 'aes256',
+        callDirection: activeRecord.callDirection,
+        tags: nextTags,
+        geolocation: activeRecord.geolocation,
+        transcript: clipTranscript,
+      };
+
+      if (onSaveTrimmedClip) {
+        await onSaveTrimmedClip(newClip);
+      }
+
+      setTrimSuccessToast({
+        id: clipId,
+        name: clipName,
+        durationSeconds: clipDuration,
+      });
+      setTimeout(() => setTrimSuccessToast(null), 5000);
+      setIsTrimMode(false);
+    } catch (err: any) {
+      console.error('Failed to save trimmed clip:', err);
+      alert('Failed to save sub-clip: ' + (err.message || 'Unknown error'));
+    } finally {
+      setIsSavingClip(false);
+    }
+  };
+
+  const handlePlaybackSpeedChange = (speed: number) => {
+    const clamped = Math.max(0.5, Math.min(2.0, speed));
+    setPlaybackSpeed(clamped);
+    audioEngine.setPlaybackSpeed(clamped);
   };
 
   const handleChannelModeChange = (mode: 'stereo' | 'local-only' | 'remote-only') => {
@@ -584,6 +770,28 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
       setIsDeletingBatch(false);
       setShowDeleteConfirm(false);
       setRecordsToDelete([]);
+    }
+  };
+
+  // Concurrently execute template-based batch rename across local state and Firestore
+  const handleExecuteBatchRename = async (updates: { id: string; callerName: string }[]) => {
+    if (updates.length === 0) return;
+    setIsRenamingBatch(true);
+    try {
+      if (onBatchRenameRecords) {
+        await onBatchRenameRecords(updates);
+      }
+      setShowRenameModal(false);
+      setRenameSuccessToast({
+        count: updates.length,
+        sampleName: updates[0]?.callerName || '',
+      });
+      setTimeout(() => setRenameSuccessToast(null), 5000);
+    } catch (err: any) {
+      console.error('Batch rename failed:', err);
+      alert('Failed to rename recordings: ' + (err.message || 'Unknown error'));
+    } finally {
+      setIsRenamingBatch(false);
     }
   };
 
@@ -1149,6 +1357,31 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
 
         {/* Action Buttons for Bulk Deletion, ZIP Export & Layout Switching */}
         <div className="flex flex-wrap items-center gap-2">
+          {/* ✏️ Batch Rename Selected Button */}
+          <button
+            type="button"
+            onClick={() => setShowRenameModal(true)}
+            disabled={selectedRecordIds.size === 0 || isRenamingBatch}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:hover:bg-amber-600 text-white text-xs font-bold shadow-md shadow-amber-600/30 transition-all active:scale-95"
+            title={
+              selectedRecordIds.size > 0
+                ? `Batch rename ${selectedRecordIds.size} selected recording(s) using a naming template`
+                : 'Select one or more recordings with checkboxes to enable batch rename'
+            }
+          >
+            {isRenamingBatch ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Edit3 className="w-3.5 h-3.5" />
+            )}
+            <span>Batch Rename</span>
+            {selectedRecordIds.size > 0 && (
+              <span className="px-1.5 py-0.2 rounded bg-black/30 text-amber-100 font-mono text-[10px]">
+                {selectedRecordIds.size}
+              </span>
+            )}
+          </button>
+
           {/* 🗑️ Delete Selected Action Button */}
           <button
             type="button"
@@ -1439,6 +1672,7 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
                         setSelectedRecordId(rec.id);
                         setIsPlaying(false);
                         setPlaybackProgress(0);
+                        audioEngine.stopCallSimulation();
                       }}
                       className={`cursor-pointer transition-colors ${
                         isCurrent
@@ -1541,6 +1775,7 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
                               setSelectedRecordId(rec.id);
                               setIsPlaying(false);
                               setPlaybackProgress(0);
+                              audioEngine.stopCallSimulation();
                             }}
                             className={`p-1.5 rounded-lg border text-xs transition-colors ${
                               isCurrent
@@ -1608,6 +1843,7 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
                   setSelectedRecordId(rec.id);
                   setIsPlaying(false);
                   setPlaybackProgress(0);
+                  audioEngine.stopCallSimulation();
                 }}
                 className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border flex items-center gap-2 cursor-pointer ${
                   isCurrent
@@ -1894,49 +2130,40 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
             </div>
           </div>
 
-          {/* Timeline Waveform Scrubber */}
-          <div className="space-y-2">
-            <div className="h-14 bg-slate-950 rounded-xl border border-slate-800 flex items-center px-4 gap-1 relative overflow-hidden">
-              {[...Array(40)].map((_, i) => {
-                const heightPct = Math.sin(i * 0.4) * 35 + 40;
-                const progressPct = (playbackProgress / activeRecord.durationSeconds) * 100;
-                const isPassed = (i / 40) * 100 <= progressPct;
-                return (
-                  <div key={i} className="flex-1 flex flex-col items-center justify-center h-full">
-                    <span
-                      className={`w-full rounded-full transition-colors ${
-                        isPassed
-                          ? channelMode === 'local-only'
-                            ? 'bg-cyan-400'
-                            : channelMode === 'remote-only'
-                            ? 'bg-pink-400'
-                            : 'bg-purple-500'
-                          : 'bg-slate-800'
-                      }`}
-                      style={{ height: `${heightPct}%` }}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Timestamps */}
-            <div className="flex items-center justify-between text-xs text-slate-400 font-mono">
-              <span>{formatDuration(playbackProgress)}</span>
-              <span>{formatDuration(activeRecord.durationSeconds)}</span>
-            </div>
-          </div>
+          {/* Live Audio Waveform & Amplitude Analyzer + Trim Audio Controls */}
+          <AudioWaveformAnalyzer
+            record={activeRecord}
+            isPlaying={isPlaying}
+            playbackProgress={playbackProgress}
+            channelMode={channelMode}
+            onSeek={(seconds) => setPlaybackProgress(seconds)}
+            isTrimMode={isTrimMode}
+            onToggleTrimMode={() => setIsTrimMode((prev) => !prev)}
+            trimStart={trimStart}
+            trimEnd={trimEnd}
+            onTrimRangeChange={(start, end) => {
+              setTrimStart(start);
+              setTrimEnd(end);
+            }}
+            onPreviewTrimClip={handlePreviewTrimClip}
+            onSaveTrimmedClip={handleSaveTrimmedClip}
+            onDownloadTrimmedWav={handleDownloadTrimmedWav}
+            isSavingClip={isSavingClip}
+          />
 
           {/* Audio Transport Controls */}
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <div className="flex items-center gap-3">
               <button
+                type="button"
                 onClick={handleTogglePlay}
                 className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-pink-500 to-purple-600 hover:from-pink-400 hover:to-purple-500 text-white flex items-center justify-center shadow-lg shadow-purple-600/30 active:scale-95 transition-all"
+                title={isPlaying ? 'Pause playback' : `Play recording at ${playbackSpeed}x speed`}
               >
                 {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setPlaybackProgress(0);
                   setIsPlaying(false);
@@ -1949,19 +2176,35 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
               </button>
             </div>
 
-            {/* Playback Speed selector */}
-            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
-              {[0.75, 1.0, 1.25, 1.5].map((speed) => (
-                <button
-                  key={speed}
-                  onClick={() => setPlaybackSpeed(speed)}
-                  className={`px-2 py-1 rounded-lg font-medium transition-colors ${
-                    playbackSpeed === speed ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {speed}x
-                </button>
-              ))}
+            {/* Playback Speed Selector (0.5x to 2x) */}
+            <div className="flex flex-wrap items-center gap-2 bg-slate-950 p-1.5 rounded-xl border border-slate-800 text-xs">
+              <div className="flex items-center gap-1 px-2 text-slate-400 font-mono text-[11px]">
+                <Gauge className="w-3.5 h-3.5 text-purple-400" />
+                <span className="hidden sm:inline">Speed:</span>
+              </div>
+              <div className="flex items-center gap-1">
+                {[0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((speed) => {
+                  const isActive = playbackSpeed === speed;
+                  return (
+                    <button
+                      key={speed}
+                      type="button"
+                      onClick={() => handlePlaybackSpeedChange(speed)}
+                      className={`px-2 py-1 rounded-lg font-mono font-semibold transition-all ${
+                        isActive
+                          ? 'bg-purple-600 text-white shadow-sm shadow-purple-600/40'
+                          : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                      }`}
+                      title={`Set playback speed to ${speed}x`}
+                    >
+                      {speed}x
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="text-[10px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-md hidden md:inline">
+                ~{formatDuration(Math.max(0, (activeRecord.durationSeconds - playbackProgress) / playbackSpeed))} left
+              </span>
             </div>
           </div>
 
@@ -2352,6 +2595,82 @@ export const AudioMatrixPlayer: React.FC<AudioMatrixPlayerProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ✏️ Template-Based Batch Rename Modal */}
+      <BatchRenameModal
+        isOpen={showRenameModal}
+        selectedRecords={records.filter((r) => selectedRecordIds.has(r.id))}
+        getRecordTags={getRecordTags}
+        isSubmitting={isRenamingBatch}
+        onClose={() => setShowRenameModal(false)}
+        onConfirmRename={handleExecuteBatchRename}
+      />
+
+      {/* ✏️ Live Batch Rename Confirmation Toast */}
+      {renameSuccessToast && (
+        <div className="fixed bottom-6 left-6 z-50 p-4 rounded-2xl bg-slate-900 border border-amber-500/60 shadow-2xl shadow-amber-950/40 flex items-center gap-3.5 animate-fadeIn backdrop-blur-md">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center font-bold shadow-inner shrink-0">
+            <Edit3 className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-white flex items-center gap-2">
+              <span>Batch Rename Applied</span>
+              <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono font-bold">
+                {renameSuccessToast.count} renamed
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-300 font-mono truncate max-w-xs mt-0.5">
+              e.g. {renameSuccessToast.sampleName}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRenameSuccessToast(null)}
+            className="ml-2 text-slate-500 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+            title="Dismiss notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* ✂️ Live Trim Sub-Clip Saved Toast */}
+      {trimSuccessToast && (
+        <div className="fixed bottom-6 right-6 z-50 p-4 rounded-2xl bg-slate-900 border border-amber-500/60 shadow-2xl shadow-amber-950/40 flex items-center gap-3.5 animate-fadeIn backdrop-blur-md">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center font-bold shadow-inner shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-white flex items-center gap-2">
+              <span>Trimmed Sub-Clip Saved</span>
+              <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono font-bold">
+                {formatDuration(trimSuccessToast.durationSeconds)}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-300 font-mono truncate max-w-xs mt-0.5">
+              {trimSuccessToast.name}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRecordId(trimSuccessToast.id);
+                setTrimSuccessToast(null);
+              }}
+              className="text-[11px] font-bold text-emerald-300 hover:text-emerald-200 underline mt-1"
+            >
+              Load sub-clip in player →
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTrimSuccessToast(null)}
+            className="ml-2 text-slate-500 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+            title="Dismiss notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 

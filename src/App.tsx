@@ -204,6 +204,73 @@ export default function App() {
     }
   };
 
+  // Batch rename handler: updates callerName across local state, offline cache, and Cloud Firestore concurrently
+  const handleBatchRenameRecords = async (updates: { id: string; callerName: string }[]) => {
+    if (!updates || updates.length === 0) return;
+
+    const updateMap = new Map<string, string>();
+    updates.forEach((u) => {
+      const sanitized = u.callerName.trim().slice(0, 120);
+      if (sanitized) updateMap.set(u.id, sanitized);
+    });
+    if (updateMap.size === 0) return;
+
+    // Preserve pre-rename snapshots so Firestore receives full valid document payloads if not yet synced
+    const updatedRecordsSnapshot: CallRecordItem[] = [];
+    setRecordings((prev) =>
+      prev.map((r) => {
+        const nextName = updateMap.get(r.id);
+        if (!nextName) return r;
+        const updatedRec = { ...r, callerName: nextName };
+        updatedRecordsSnapshot.push(updatedRec);
+        return updatedRec;
+      })
+    );
+
+    // Update offline queue cache if present
+    try {
+      const pendingJson = localStorage.getItem('kbt_pending_offline_records');
+      if (pendingJson) {
+        const pending: CallRecordItem[] = JSON.parse(pendingJson);
+        const nextPending = pending.map((r) => {
+          const nextName = updateMap.get(r.id);
+          return nextName ? { ...r, callerName: nextName } : r;
+        });
+        localStorage.setItem('kbt_pending_offline_records', JSON.stringify(nextPending));
+      }
+    } catch (e) {
+      console.warn('Failed to update offline records cache after batch rename:', e);
+    }
+
+    // Persist renamed records concurrently to Cloud Firestore if authenticated and Cloud Sync is active
+    if (user && cloudSyncEnabled) {
+      const targets = updatedRecordsSnapshot.length > 0
+        ? updatedRecordsSnapshot
+        : Array.from(updateMap.entries()).map(([id, callerName]) => ({ id, callerName }));
+
+      const renamePromises = targets.map(async (item) => {
+        const recordPath = `users/${user.uid}/records/${item.id}`;
+        try {
+          await setDoc(
+            doc(db, 'users', user.uid, 'records', item.id),
+            {
+              ...item,
+              userId: user.uid,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+          return { id: item.id, success: true };
+        } catch (error) {
+          console.error(`Failed to rename record ${item.id} in Firestore:`, error);
+          handleFirestoreError(error, OperationType.WRITE, recordPath);
+          return { id: item.id, success: false, error };
+        }
+      });
+      await Promise.allSettled(renamePromises);
+    }
+  };
+
   // Selective manual push of all local recordings on demand without continuous streaming
   const handleManualSyncNow = async () => {
     if (!user) return { success: false, message: 'Please sign in with Google first to sync recordings.' };
@@ -429,6 +496,8 @@ export default function App() {
               records={recordings}
               onUpdateRecordTags={handleUpdateRecordTags}
               onDeleteRecords={handleDeleteRecords}
+              onBatchRenameRecords={handleBatchRenameRecords}
+              onSaveTrimmedClip={handleCallSaved}
               cloudSyncEnabled={cloudSyncEnabled}
               onOpenSettings={() => setIsSettingsModalOpen(true)}
             />

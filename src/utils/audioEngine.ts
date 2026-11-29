@@ -24,6 +24,9 @@ class KbtAudioEngine {
   // Synthetic speech oscillator / noise
   private localSynthOsc: OscillatorNode | null = null;
   private remoteSynthOsc: OscillatorNode | null = null;
+  private localLfo: OscillatorNode | null = null;
+  private remoteLfo: OscillatorNode | null = null;
+  private playbackSpeed: number = 1.0;
   private noiseNode: AudioBufferSourceNode | null = null;
 
   // Microphone stream
@@ -139,7 +142,7 @@ class KbtAudioEngine {
     // Modulate amplitude rhythmically
     voiceMod.gain.setValueAtTime(0.05, ctx.currentTime);
     const lfo = ctx.createOscillator();
-    lfo.frequency.setValueAtTime(1.8, ctx.currentTime);
+    lfo.frequency.setValueAtTime(1.8 * this.playbackSpeed, ctx.currentTime);
     const lfoGain = ctx.createGain();
     lfoGain.gain.setValueAtTime(0.04, ctx.currentTime);
 
@@ -152,6 +155,7 @@ class KbtAudioEngine {
     osc.start();
     lfo.start();
     this.localSynthOsc = osc;
+    this.localLfo = lfo;
   }
 
   private startSyntheticRemoteVoice() {
@@ -167,7 +171,7 @@ class KbtAudioEngine {
     // Modulate amplitude for conversational cadence
     voiceMod.gain.setValueAtTime(0.06, ctx.currentTime);
     const lfo = ctx.createOscillator();
-    lfo.frequency.setValueAtTime(2.4, ctx.currentTime);
+    lfo.frequency.setValueAtTime(2.4 * this.playbackSpeed, ctx.currentTime);
     const lfoGain = ctx.createGain();
     lfoGain.gain.setValueAtTime(0.05, ctx.currentTime);
 
@@ -180,6 +184,7 @@ class KbtAudioEngine {
     osc.start();
     lfo.start();
     this.remoteSynthOsc = osc;
+    this.remoteLfo = lfo;
   }
 
   /**
@@ -254,6 +259,22 @@ class KbtAudioEngine {
   }
 
   /**
+   * Adjusts active playback speed (0.5x to 2.0x) by scaling conversational speech modulation cadence
+   */
+  public setPlaybackSpeed(speed: number) {
+    const clamped = Math.max(0.5, Math.min(2.0, speed));
+    this.playbackSpeed = clamped;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.localLfo) {
+      this.localLfo.frequency.setValueAtTime(1.8 * clamped, now);
+    }
+    if (this.remoteLfo) {
+      this.remoteLfo.frequency.setValueAtTime(2.4 * clamped, now);
+    }
+  }
+
+  /**
    * Fail-Closed Security Routine: Zeros and clears capture buffers immediately
    */
   public triggerFailClosedPurge(): { purged: boolean; reason: string } {
@@ -281,6 +302,21 @@ class KbtAudioEngine {
     }
 
     return { local: localData, remote: remoteData };
+  }
+
+  public getFrequencyData(): { local: Uint8Array; remote: Uint8Array } {
+    const binCount = this.localAnalyser?.frequencyBinCount || 128;
+    const localFreq = new Uint8Array(binCount);
+    const remoteFreq = new Uint8Array(binCount);
+
+    if (this.localAnalyser) {
+      this.localAnalyser.getByteFrequencyData(localFreq);
+    }
+    if (this.remoteAnalyser) {
+      this.remoteAnalyser.getByteFrequencyData(remoteFreq);
+    }
+
+    return { local: localFreq, remote: remoteFreq };
   }
 
   /**
@@ -378,6 +414,16 @@ class KbtAudioEngine {
     if (this.remoteSynthOsc) {
       try { this.remoteSynthOsc.stop(); } catch { /* ignore */ }
       this.remoteSynthOsc = null;
+    }
+
+    if (this.localLfo) {
+      try { this.localLfo.stop(); } catch { /* ignore */ }
+      this.localLfo = null;
+    }
+
+    if (this.remoteLfo) {
+      try { this.remoteLfo.stop(); } catch { /* ignore */ }
+      this.remoteLfo = null;
     }
   }
 }
